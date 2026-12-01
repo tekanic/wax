@@ -2975,6 +2975,10 @@ impl MailApp {
             },
         };
         let problems = self.problems_unseen;
+        let signed_out: Vec<String> = crate::oauth::signed_out()
+            .into_iter()
+            .filter(|e| self.accounts.iter().any(|a| a.auth == crate::accounts::Auth::Google && a.email.eq_ignore_ascii_case(e)))
+            .collect();
         let status_room = (self.width * 0.4).min(480.);
         let mut room = self.width - status_room - 48.;
         let hints: Vec<(SharedString, SharedString)> = hints
@@ -3036,7 +3040,21 @@ impl MailApp {
                                 .on_click(cx.listener(|this, _, w, cx| this.open_settings(settings::Pane::Problems, w, cx)))
                                 .child(format!("⚠ {problems}")),
                         )
-                    }),
+                    })
+                    .children(signed_out.into_iter().map(|email| {
+                        let e = email.clone();
+                        div()
+                            .id(SharedString::from(format!("signin-chip-{email}")))
+                            .flex_none()
+                            .px_1p5()
+                            .rounded_sm()
+                            .bg(pal().warning_bg)
+                            .text_color(pal().warning)
+                            .cursor_pointer()
+                            .tooltip(|window, cx| Tooltip::new("Google signed this account out: sign in again").build(window, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| this.add_google_account(Some(e.clone()), cx)))
+                            .child(format!("Sign in to {email}"))
+                    })),
             )
     }
 

@@ -42,6 +42,11 @@ impl MailApp {
 
     pub fn reload_accounts(&mut self, cx: &mut Context<Self>) {
         self.accounts = acc::load();
+        for a in &self.accounts {
+            if a.auth == Auth::Google && !oauth::is_signed_in(&a.email) {
+                oauth::mark_signed_out(&a.email);
+            }
+        }
         self.start_watches(cx);
         cx.notify();
     }

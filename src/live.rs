@@ -54,6 +54,9 @@ impl MailApp {
             loop {
                 cx.background_executor().timer(delay).await;
                 delay = TICK;
+                if crate::oauth::is_signed_out(&acct) {
+                    continue;
+                }
                 // No connection of its own: it borrows one that's open anyway
                 // (the account on screen's second connection, or another
                 // account's pooled one, opened here when there isn't one).

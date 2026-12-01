@@ -14,7 +14,7 @@
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -122,6 +122,29 @@ pub fn is_signed_in(email: &str) -> bool {
     keychain_get(email).is_some()
 }
 
+fn signed_out_set() -> &'static Mutex<HashSet<String>> {
+    static S: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+pub fn mark_signed_out(email: &str) {
+    signed_out_set().lock().unwrap().insert(email.to_lowercase());
+}
+
+pub fn mark_signed_in(email: &str) {
+    signed_out_set().lock().unwrap().remove(&email.to_lowercase());
+}
+
+pub fn is_signed_out(email: &str) -> bool {
+    signed_out_set().lock().unwrap().contains(&email.to_lowercase())
+}
+
+pub fn signed_out() -> Vec<String> {
+    let mut v: Vec<String> = signed_out_set().lock().unwrap().iter().cloned().collect();
+    v.sort();
+    v
+}
+
 // ----- Tokens --------------------------------------------------------------------
 
 fn cache() -> &'static Mutex<HashMap<String, (String, Instant)>> {
@@ -178,13 +201,19 @@ pub fn access_token(email: &str) -> Result<String> {
         }
     }
     let client = load_client().ok_or_else(|| anyhow!("Google sign-in isn't set up: choose the client file in Settings → Accounts"))?;
-    let refresh = keychain_get(&key).ok_or_else(|| anyhow!("{email} isn't signed in: Settings → Accounts → Sign in with Google"))?;
+    let Some(refresh) = keychain_get(&key) else {
+        mark_signed_out(&key);
+        return Err(anyhow!("{email} isn't signed in: Settings → Accounts → Sign in with Google"));
+    };
     let v = post_form(
         TOKEN_URL,
         &[("client_id", &client.id), ("client_secret", &client.secret), ("refresh_token", &refresh), ("grant_type", "refresh_token")],
     )
     .map_err(|e| match e.downcast_ref::<TokenError>() {
         Some(t) if t.code == "invalid_grant" => {
+            keychain_delete(&key);
+            cache().lock().unwrap().remove(&key);
+            mark_signed_out(&key);
             anyhow!("Google signed {email} out (password change, revoked access, or the app is still in Testing). Sign in again in Settings → Accounts.")
         }
         _ => e,
@@ -350,6 +379,7 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
             .and_then(|t| t.as_str())
             .ok_or_else(|| anyhow!("Google sent no refresh token; remove gpui-mail at myaccount.google.com/permissions and try again"))?;
         keychain_set(&email, refresh)?;
+        mark_signed_in(&email);
         remember(&email, &v);
         Ok(SignedIn { email, name })
     })();
@@ -362,8 +392,17 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
 
 #[cfg(test)]
 mod tests {
-    use super::{auth_url, callback_params, id_claims, parse_client, pkce_challenge};
+    use super::{auth_url, callback_params, id_claims, is_signed_out, mark_signed_in, mark_signed_out, parse_client, pkce_challenge, signed_out};
     use base64::Engine as _;
+
+    #[test]
+    fn signed_out_until_signed_in_again() {
+        mark_signed_out("Someone@Example.com");
+        assert!(is_signed_out("someone@example.com"));
+        assert!(signed_out().contains(&"someone@example.com".to_string()));
+        mark_signed_in("SOMEONE@example.com");
+        assert!(!is_signed_out("someone@example.com"));
+    }
 
     #[test]
     fn pkce_is_sha256_base64url() {
