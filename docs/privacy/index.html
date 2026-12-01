@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Wax</title>
+<meta name="description" content="What Wax does with your mail and your Google account: it stays on your Mac.">
+<link rel="icon" type="image/png" href="../wax-icon-1024.png">
+<link rel="canonical" href="https://tekanic.github.io/wax/privacy/">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="../site.css">
+</head>
+<body class="doc">
+<header class="wrap top">
+  <a class="mark" href="../" aria-label="Wax home"><img src="../wax-icon-1024.png" alt=""><span class="word">wax</span></a>
+  <nav aria-label="Main"><a href="../#tour">Tour</a><a href="../guide/">Guide</a><a href="../plugins/">Plugins</a><a href="../compare/">Compare</a><a href="https://github.com/tekanic/wax">GitHub</a></nav>
+</header>
+<main class="wrap compare">
+  <h1>Privacy</h1>
+  <p class="lede">Wax runs on your Mac and talks to Google directly. Nobody else, including Tekanics LLC, receives your mail, your contacts or your Google sign-in.</p>
+
+  <section aria-labelledby="google">
+    <h2 id="google">Your Google account</h2>
+    <p>When you sign in, Wax asks Google for access to Gmail (<code>https://mail.google.com/</code>) and for your name and email address. It uses that access only to show, send, search and file your mail, at your request.</p>
+    <p>Google gives Wax a sign-in token, which Wax keeps in the macOS Keychain on your Mac. It is never sent anywhere except back to Google. Signing out in Settings → Accounts deletes it and asks Google to revoke it. You can also remove Wax's access at any time from your <a href="https://myaccount.google.com/permissions">Google account's third-party access page</a>.</p>
+  </section>
+
+  <section aria-labelledby="mail">
+    <h2 id="mail">Your mail</h2>
+    <p>Wax keeps a copy of your mail in a database on your Mac so it can show it quickly and work offline. Your settings, signatures, blocks and personal dictionary are plain files on your Mac. None of this is uploaded, shared, sold or used for advertising, and there are no analytics, tracking or crash reports.</p>
+  </section>
+
+  <section aria-labelledby="plugins">
+    <h2 id="plugins">Plugins</h2>
+    <p>Plugins run in a sandbox and can only do what you allow in Settings → Plugins. A plugin that asks for the network permission can reach the internet, so only turn that on for plugins you trust.</p>
+  </section>
+
+  <section aria-labelledby="limited">
+    <h2 id="limited">Google API Services</h2>
+    <p>Wax's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+  </section>
+
+  <section aria-labelledby="contact">
+    <h2 id="contact">Questions</h2>
+    <p>Wax is open source, so you can read exactly what it does in the <a href="https://github.com/tekanic/wax">source on GitHub</a>. For questions, <a href="https://github.com/tekanic/wax/issues">open an issue</a>.</p>
+    <p class="note">Last updated December 1, 2026.</p>
+  </section>
+</main>
+<footer>
+  <div class="wrap">
+    <span>Wax is made by Tekanics LLC. Free and open source under the <a href="https://github.com/tekanic/wax/blob/main/LICENSE">GPL-3.0</a>.</span>
+    <span><a href="https://github.com/tekanic/wax">Source on GitHub</a> · <a href="../privacy/">Privacy</a> · <a href="https://github.com/tekanic/wax#contributing">Contributing</a></span>
+  </div>
+</footer>
+</body>
+</html>
