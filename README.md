@@ -20,9 +20,10 @@ sandboxed WebAssembly plugin you choose.
 - Every header cached on your Mac (SQLite): folders open at once, mail reads
   offline, and search covers mail you haven't opened, merged with Gmail's own
   search across All Mail.
-- Conversations: one row per thread, newest first, your replies included;
-  archive, delete, read and labels act on the whole thread. Or one row per
-  message, if you prefer.
+- Conversations: one row per thread, your replies included; archive, delete,
+  read and labels act on the whole thread. Or one row per message, if you
+  prefer.
+- Show all mail or only unread, newest or oldest first.
 - All Inboxes and All Sent across accounts; search in Sent matches who you
   wrote to, the subject and the text.
 - HTML mail in a sandboxed WebKit view: no scripts, remote images and tracking
@@ -30,6 +31,8 @@ sandboxed WebAssembly plugin you choose.
 - New mail checked every 30 seconds, with a Dock badge and notifications.
 
 **Writing**
+- Compose opens in its own window, so you can keep reading and searching your
+  mail while you write. Settings has its own window too.
 - Messages written in Markdown, sent as clean HTML plus the plain-text source;
   tables pasted from Excel, Numbers or Sheets.
 - Reply, reply all and forward from the keys or the reader, with quotes that
@@ -247,6 +250,8 @@ bindings, the hint bar at the bottom of the window and the `g` menu.
 | --- | --- | --- |
 | `j` / `k`, `↓` / `↑` | list | next / previous message |
 | `u`, `⇧⌘U` | list | toggle read / unread |
+| `⇧U` | list | show only unread / show all |
+| `⇧O` | list | oldest first / newest first |
 | `/`, `⌘F` | list, anywhere | search |
 | `g` then `i` `s` `t` `d` `a` | list | go to Inbox, Starred, Sent, Drafts, All Mail |
 | `⏎`, `↓` | search box | jump into the results |

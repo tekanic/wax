@@ -272,11 +272,43 @@ impl MailApp {
         cx.notify();
     }
 
-    pub fn open_settings(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.is_some() && pane == Pane::Writing {
-            // Keep it simple: settings replace the reading panes only.
+    pub fn open_settings(&mut self, pane: Pane, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window.filter(|_| self.settings_view.is_some()) {
+            let app = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        app.update(cx, |this, cx| this.set_pane(pane, window, cx)).ok();
+                    })
+                    .ok();
+            });
+            return;
         }
-        self.sweep = None;
+        if self.opening_settings {
+            return;
+        }
+        self.opening_settings = true;
+        let app = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(handle) = crate::child_window::open(app.clone(), crate::child_window::ChildKind::Settings, "Settings".into(), cx) else {
+                app.update(cx, |this, _| this.opening_settings = false).ok();
+                return;
+            };
+            handle
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |this, cx| {
+                        this.opening_settings = false;
+                        this.settings_window = Some(handle);
+                        this.start_settings(pane, window, cx);
+                    })
+                    .ok();
+                })
+                .ok();
+        });
+    }
+
+    fn start_settings(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let sig_account = self.account.to_string();
@@ -297,14 +329,12 @@ impl MailApp {
         cx.notify();
     }
 
-    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_view.take().is_some() {
-            match &self.composer {
-                Some(c) => c.body.read(cx).focus_handle(cx).focus(window, cx),
-                None => self.focus.focus(window, cx),
-            }
-            cx.notify();
+    pub fn close_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_view = None;
+        if let Some(handle) = self.settings_window.take() {
+            cx.defer(move |cx| crate::child_window::close(handle, cx));
         }
+        cx.notify();
     }
 
     fn set_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {

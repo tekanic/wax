@@ -29,26 +29,114 @@ impl MailApp {
         for v in self.hidden.values() {
             all.extend(v.iter().cloned());
         }
+        all.extend(self.filtered_out.iter().cloned());
         all
     }
 
     pub fn group_threads(&mut self) {
+        let open = self.envelopes.get(self.selected).map(|e| e.key());
         let mut all = std::mem::take(&mut self.envelopes);
         for (_, v) in self.hidden.drain() {
             all.extend(v);
         }
+        all.append(&mut self.filtered_out);
         let mut seen = HashSet::new();
         all.retain(|e| seen.insert(e.key()));
         all.sort_by(|a, b| b.ts.cmp(&a.ts));
-        if !self.settings.conversations {
+        if self.settings.conversations {
+            let (rows, hidden) = thread_groups(all, &self.account);
+            self.hidden = hidden;
+            self.envelopes = rows;
+        } else {
             self.envelopes = all;
-            return;
         }
-        let (rows, hidden) = thread_groups(all, &self.account);
-        self.hidden = hidden;
-        self.envelopes = rows;
+        self.apply_list_view(open);
         let rows: HashSet<(String, String)> = self.envelopes.iter().map(|e| e.key()).collect();
         self.marked.retain(|k| rows.contains(k));
+    }
+
+    fn apply_list_view(&mut self, open: Option<(String, String)>) {
+        if self.unread_only {
+            let rows = std::mem::take(&mut self.envelopes);
+            for row in rows {
+                let key = row.key();
+                let unread = row.unread || self.hidden.get(&key).is_some_and(|v| v.iter().any(|e| e.unread));
+                if unread || open.as_ref() == Some(&key) {
+                    self.envelopes.push(row);
+                } else {
+                    if let Some(v) = self.hidden.remove(&key) {
+                        self.filtered_out.extend(v);
+                    }
+                    self.filtered_out.push(row);
+                }
+            }
+        }
+        if self.oldest_first {
+            self.envelopes.reverse();
+        }
+    }
+
+    pub fn toggle_unread_only(&mut self, cx: &mut Context<Self>) {
+        self.unread_only = !self.unread_only;
+        self.relist(cx);
+    }
+
+    pub fn toggle_sort_order(&mut self, cx: &mut Context<Self>) {
+        self.oldest_first = !self.oldest_first;
+        self.relist(cx);
+    }
+
+    fn relist(&mut self, cx: &mut Context<Self>) {
+        let keep = self.envelopes.get(self.selected).map(|e| e.key());
+        self.group_threads();
+        self.selected = keep.and_then(|k| self.row_of(&k)).unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected, ScrollStrategy::Top);
+        self.refresh_thread_counts();
+        self.load_body(self.selected, cx);
+        cx.notify();
+    }
+
+    pub fn render_list_view_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
+            div()
+                .id(id)
+                .h(px(22.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .when(on, |d| d.bg(pal().accent).text_color(pal().on_accent).hover(|d| d.bg(pal().accent_hover)))
+                .when(!on, |d| d.bg(pal().button).text_color(pal().muted).hover(|d| d.bg(pal().button_hover).text_color(pal().text)))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .child(label)
+        };
+        div()
+            .px_1()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(chip("list-all", "All", !self.unread_only, "Show every message").on_click(cx.listener(|this, _, _, cx| {
+                if this.unread_only {
+                    this.toggle_unread_only(cx)
+                }
+            })))
+            .child(chip("list-unread", "Unread", self.unread_only, "Show only unread mail (⇧U)").on_click(cx.listener(|this, _, _, cx| {
+                if !this.unread_only {
+                    this.toggle_unread_only(cx)
+                }
+            })))
+            .child(div().flex_1())
+            .child(
+                chip(
+                    "list-sort",
+                    if self.oldest_first { "Oldest first ↑" } else { "Newest first ↓" },
+                    false,
+                    "Change the date order (⇧O)",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sort_order(cx))),
+            )
     }
 
     pub fn retain_messages(&mut self, keep: impl Fn(&Envelope) -> bool) -> Vec<Envelope> {
@@ -56,6 +144,7 @@ impl MailApp {
         for (_, v) in self.hidden.drain() {
             all.extend(v);
         }
+        all.append(&mut self.filtered_out);
         let (kept, gone): (Vec<Envelope>, Vec<Envelope>) = all.into_iter().partition(|e| keep(e));
         self.envelopes = kept;
         self.group_threads();

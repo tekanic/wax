@@ -508,6 +508,10 @@ impl MailApp {
                 cx.defer(crate::about::open);
             }
             "phishing" => self.demo_pick("Your account has been limited", cx),
+            "unread" => {
+                self.toggle_unread_only(cx);
+                self.toggle_sort_order(cx);
+            }
             "newsletter" => self.demo_pick("Rates, rails and rain", cx),
             "unified" => {
                 self.open_unified(mail::INBOX, cx);
@@ -541,10 +545,10 @@ impl MailApp {
                 d.subject = "Spring catalogue: what's left before print".into();
                 d.body = COMPOSE_BODY.into();
                 let d = self.with_defaults(d);
-                self.open_composer(d, window, cx);
                 if v == "preview" {
-                    self.toggle_preview(window, cx);
+                    self.after_compose = Some(Box::new(|this, window, cx| this.toggle_preview(window, cx)));
                 }
+                self.open_composer(d, window, cx);
             }
             "fill" | "fill-done" | "tables" | "block-editor" => {
                 self.settings.blocks_open = true;
@@ -556,33 +560,36 @@ impl MailApp {
                     d.body = "Hi Priya,\n\nThe proofs for the spring catalog are attached. Could you sign them off by Thursday? The print run comes to $1,240.00.\n\nThanks!".into();
                 }
                 let d = self.with_defaults(d);
-                self.open_composer(d, window, cx);
-                if v != "block-editor" {
-                    self.reload_blocks();
-                    let values: &[&str] = if v == "fill" { &["spring catalog", "Catalog print run"] } else { &["spring catalog", "Catalog print run", "2,000", "$0.62"] };
-                    if let Some(b) = self.blocks.iter().find(|b| b.name == "Quote").cloned() {
-                        self.insert_block(&b, Some(0), window, cx);
-                        for value in values {
-                            let Some(c) = &self.composer else { break };
-                            let s = c.body.read(cx);
-                            let (text, sel) = (s.value().to_string(), s.selected_range());
-                            let new = format!("{}{}{}", &text[..sel.start], value, &text[sel.end..]);
-                            let end = sel.start + value.len();
-                            self.apply_body_edit(new, end..end, window, cx);
-                            self.fill_step(false, window, cx);
+                let v = v.clone();
+                self.after_compose = Some(Box::new(move |this, window, cx| {
+                    if v != "block-editor" {
+                        this.reload_blocks();
+                        let values: &[&str] = if v == "fill" { &["spring catalog", "Catalog print run"] } else { &["spring catalog", "Catalog print run", "2,000", "$0.62"] };
+                        if let Some(b) = this.blocks.iter().find(|b| b.name == "Quote").cloned() {
+                            this.insert_block(&b, Some(0), window, cx);
+                            for value in values {
+                                let Some(c) = &this.composer else { break };
+                                let s = c.body.read(cx);
+                                let (text, sel) = (s.value().to_string(), s.selected_range());
+                                let new = format!("{}{}{}", &text[..sel.start], value, &text[sel.end..]);
+                                let end = sel.start + value.len();
+                                this.apply_body_edit(new, end..end, window, cx);
+                                this.fill_step(false, window, cx);
+                            }
                         }
+                        if v == "tables" {
+                            this.toggle_preview(window, cx);
+                        }
+                    } else if let Some(c) = &this.composer {
+                        let body = c.body.clone();
+                        body.update(cx, |s, cx| {
+                            let len = s.value().find("\n\nThanks").unwrap_or(0);
+                            s.set_selected_range(0..len, cx);
+                        });
+                        this.save_selection_as_block(window, cx);
                     }
-                    if v == "tables" {
-                        self.toggle_preview(window, cx);
-                    }
-                } else if let Some(c) = &self.composer {
-                    let body = c.body.clone();
-                    body.update(cx, |s, cx| {
-                        let len = s.value().find("\n\nThanks").unwrap_or(0);
-                        s.set_selected_range(0..len, cx);
-                    });
-                    self.save_selection_as_block(window, cx);
-                }
+                }));
+                self.open_composer(d, window, cx);
             }
             "signature" => self.open_settings(settings::Pane::Signatures, window, cx),
             "sweep" => self.open_sweep(window, cx),

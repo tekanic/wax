@@ -93,9 +93,7 @@ impl MailApp {
         if m.control || m.alt || m.platform || m.function || ev.is_held {
             return false;
         }
-        if self.composer.is_some()
-            || self.settings_view.is_some()
-            || self.sweep.is_some()
+        if self.sweep.is_some()
             || self.label_picker.is_some()
             || self.row_menu.is_some()
             || self.command_menu.is_some()

@@ -50,6 +50,7 @@ mod fill;
 mod demo;
 mod window_state;
 mod threads;
+mod child_window;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -416,6 +417,14 @@ struct MailApp {
     blocks: Vec<blocks::Block>,
     /// The settings screen, when open.
     settings_view: Option<settings::SettingsView>,
+    compose_window: Option<AnyWindowHandle>,
+    settings_window: Option<AnyWindowHandle>,
+    opening_compose: bool,
+    unread_only: bool,
+    oldest_first: bool,
+    filtered_out: Vec<Envelope>,
+    after_compose: Option<Box<dyn FnOnce(&mut MailApp, &mut Window, &mut Context<MailApp>)>>,
+    opening_settings: bool,
     /// The new-mail watcher.
     /// One new-mail watcher per account.
     watch: std::collections::HashMap<String, live::WatchState>,
@@ -543,6 +552,14 @@ impl MailApp {
             identities: Vec::new(),
             blocks: Vec::new(),
             settings_view: None,
+            compose_window: None,
+            settings_window: None,
+            opening_compose: false,
+            unread_only: false,
+            oldest_first: false,
+            filtered_out: Vec::new(),
+            after_compose: None,
+            opening_settings: false,
             watch: Default::default(),
             row_menu: None,
             swipe: None,
@@ -947,7 +964,65 @@ impl MailApp {
 
     // ----- Writing -----------------------------------------------------
 
-    fn open_composer(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_composer(&mut self, draft: Draft, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.is_some() || self.opening_compose {
+            self.show_compose_window(cx);
+            return;
+        }
+        self.opening_compose = true;
+        let title = match draft.kind {
+            Kind::Reply | Kind::ReplyAll | Kind::Forward if !draft.subject.trim().is_empty() => draft.subject.clone(),
+            _ => "New Message".to_string(),
+        };
+        let app = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(handle) = child_window::open(app.clone(), child_window::ChildKind::Compose, title, cx) else {
+                app.update(cx, |this, _| this.opening_compose = false).ok();
+                return;
+            };
+            handle
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |this, cx| {
+                        this.opening_compose = false;
+                        this.compose_window = Some(handle);
+                        this.start_composer(draft, window, cx);
+                    })
+                    .ok();
+                })
+                .ok();
+        });
+    }
+
+    fn show_compose_window(&self, cx: &mut Context<Self>) {
+        let Some(handle) = self.compose_window else { return };
+        let focus = self.composer.as_ref().map(|c| c.body.read(cx).focus_handle(cx));
+        cx.defer(move |cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    if let Some(f) = &focus {
+                        if window.focused(cx).is_none() {
+                            f.focus(window, cx);
+                        }
+                    }
+                })
+                .ok();
+        });
+    }
+
+    fn in_main(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        let app = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(main) = child_window::main_window(cx) else { return };
+            main.update(cx, |_, window, cx| {
+                window.activate_window();
+                app.update(cx, |this, cx| f(this, window, cx)).ok();
+            })
+            .ok();
+        });
+    }
+
+    fn start_composer(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         let state = ComposerState::new(&draft, window, cx);
         let mut subs = Vec::new();
         for (input, field) in [
@@ -992,6 +1067,9 @@ impl MailApp {
         self.block_editor = None;
         self.schedule_spellcheck(cx);
         self.save_snapshot_now(cx);
+        if let Some(then) = self.after_compose.take() {
+            then(self, window, cx);
+        }
         cx.notify();
     }
 
@@ -1126,18 +1204,44 @@ impl MailApp {
             .detach();
     }
 
-    fn close_composer_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Draft> {
+    fn close_composer_ui(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Draft> {
         let draft = self.composer.take().map(|c| c.draft(cx));
         self.compose_subs.clear();
-        self.autosave_gen += 1; // cancel pending autosaves
-        self.focus.focus(window, cx);
+        self.autosave_gen += 1;
+        self.spell.clear();
+        self.fill = None;
+        self.block_editor = None;
+        if let Some(handle) = self.compose_window.take() {
+            cx.defer(move |cx| child_window::close(handle, cx));
+        }
+        self.in_main(cx, |this, window, cx| {
+            this.focus.focus(window, cx);
+            cx.notify();
+        });
         cx.notify();
         draft
     }
 
+    pub fn child_closing(&mut self, kind: child_window::ChildKind, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match kind {
+            child_window::ChildKind::Compose => {
+                self.compose_window = None;
+                if let Some(c) = &mut self.composer {
+                    c.clear_suggestions();
+                }
+                self.close_compose(&CloseCompose, window, cx);
+            }
+            child_window::ChildKind::Settings => {
+                self.settings_window = None;
+                self.close_settings(window, cx);
+            }
+        }
+        true
+    }
+
     fn compose(&mut self, _: &Compose, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = &self.composer {
-            c.focus_first(window, cx);
+        if self.composer.is_some() || self.opening_compose {
+            self.show_compose_window(cx);
             return;
         }
         let d = self.with_defaults(Draft::new());
@@ -1146,7 +1250,11 @@ impl MailApp {
 
     /// Reply, reply all or forward the selected message.
     fn respond(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.is_some() {
+        if self.composer.is_some() || self.opening_compose {
+            self.status = "Finish or close the message you're writing first".into();
+            self.status_is_error = false;
+            self.show_compose_window(cx);
+            cx.notify();
             return;
         }
         let Some(e) = self.reading() else { return };
@@ -1187,7 +1295,11 @@ impl MailApp {
 
     /// Enter on a message in Drafts reopens it in the composer.
     fn open_draft(&mut self, _: &OpenDraft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.is_some() || self.active().map(|m| m.name.as_ref()) != Some(mail::DRAFTS) {
+        if self.active().map(|m| m.name.as_ref()) != Some(mail::DRAFTS) {
+            return;
+        }
+        if self.composer.is_some() || self.opening_compose {
+            self.show_compose_window(cx);
             return;
         }
         let Some(e) = self.envelopes.get(self.selected) else { return };
@@ -1375,6 +1487,10 @@ impl MailApp {
         }
         self.close_composer_ui(window, cx);
         self.save_snapshot_for(&draft, cx);
+        self.in_main(cx, move |this, window, cx| this.start_countdown(draft, window, cx));
+    }
+
+    fn start_countdown(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
             for _ in 0..UNDO_SEND_SECS {
                 cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
@@ -3468,6 +3584,7 @@ impl MailApp {
                             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
                             .child(div().text_xs().text_color(pal().muted).child(subtitle)),
                     )
+                    .child(self.render_list_view_bar(cx))
                     .children(self.render_empty_button(cx)),
             )
             .child(
@@ -3633,85 +3750,86 @@ impl MailApp {
     }
 }
 
-impl Render for MailApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl MailApp {
+    pub fn render_child(&mut self, kind: child_window::ChildKind, html: &mut HtmlView, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let main_width = self.width;
         self.width = window.viewport_size().width.as_f32();
-        self.track_status(cx);
-        let html = self
-            .reading()
-            .filter(|_| self.composer.is_none() && self.pending_send.is_none() && self.after_send.is_none() && self.sweep.is_none() && self.splash.is_none())
-            .and_then(|e| e.html.clone().map(|h| (e.key(), h)));
-        let own = if self.settings_view.is_some() {
-            self.settings_html()
-        } else {
-            self.compose_html(cx).filter(|_| self.sweep.is_none())
+        std::mem::swap(&mut self.html_view, html);
+        let el = match kind {
+            child_window::ChildKind::Compose => self.render_compose_window(window, cx),
+            child_window::ChildKind::Settings => self.render_settings_window(window, cx),
         };
-        let html = html.filter(|_| self.settings_view.is_none());
-        match (own, html) {
-            // Your own message: its images are yours, let them load.
-            (Some((key, html)), _) => self.html_view.show(key, &html, true, window),
-            (None, Some((key, html))) => {
-                let allow = self.images_allowed.contains(&key);
-                self.html_view.show(key, &html, allow, window)
-            }
-            (None, None) => self.html_view.hide(),
+        std::mem::swap(&mut self.html_view, html);
+        self.width = main_width;
+        el
+    }
+
+    fn render_compose_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.composer.is_none() {
+            self.html_view.hide();
+            return div().size_full().bg(pal().bg).into_any_element();
         }
-        let counting_down = self.pending_send.is_some() || self.after_send.is_some();
-        let mode = if self.command_menu.is_some() {
-            Mode::Choices
-        } else if self.label_picker.is_some() {
-            Mode::Labels
-        } else if self.row_menu.is_some() {
-            Mode::Menu
-        } else if self.settings_view.is_some() {
-            Mode::Settings
-        } else if counting_down {
-            Mode::Countdown
-        } else if self.sweep.is_some() && !self.search.read(cx).focus_handle(cx).is_focused(window) {
-            Mode::Sweep
-        } else if self.search.read(cx).focus_handle(cx).is_focused(window) {
-            Mode::Search
-        } else if self.composer.as_ref().is_some_and(|c| !c.suggestions.is_empty()) {
-            Mode::Recipients
-        } else if self.composer.is_some() {
-            Mode::Writing
+        match self.compose_html(cx) {
+            Some((key, html)) => self.html_view.show(key, &html, true, window),
+            None => self.html_view.hide(),
+        }
+        let mode = if self.composer.as_ref().is_some_and(|c| !c.suggestions.is_empty()) { Mode::Recipients } else { Mode::Writing };
+        let mut context = KeyContext::default();
+        context.add("MailApp");
+        context.add("Composer");
+        let blocks = if self.settings.blocks_open && !self.compact() {
+            self.render_blocks_panel(cx).into_any_element()
         } else {
-            Mode::List
+            self.render_blocks_ribbon(cx).into_any_element()
         };
-        let main_panes = self.settings_view.is_none() && self.sweep.is_none();
-        // Writing (and its send review) takes the message list's space.
-        let writing_wide = self.settings.hide_list_when_writing && (self.composer.is_some() || counting_down);
-        let go_pending = window
-            .pending_input_keystrokes()
-            .map(|k| k.len() == 1 && k[0].key == "g" && !k[0].modifiers.modified())
-            .unwrap_or(false);
-        // Views that cover the list mark the whole window, so list keys stay
-        // off wherever focus lands (a click on blank space focuses the root).
-        let mut root_context = KeyContext::default();
-        root_context.add("MailApp");
-        if self.settings_view.is_some() {
-            root_context.add("Settings");
+        self.with_actions(div().key_context(context), cx)
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .bg(pal().bg)
+            .text_color(pal().text)
+            .text_sm()
+            .relative()
+            .child(div().flex_1().min_h_0().flex().flex_row().child(blocks).child(self.render_composer(cx).into_any_element()))
+            .child(self.render_bar(mode, cx))
+            .into_any_element()
+    }
+
+    fn render_settings_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.settings_view.is_none() {
+            self.html_view.hide();
+            return div().size_full().bg(pal().bg).into_any_element();
         }
-        if self.sweep.is_some() {
-            root_context.add("Sweep");
+        match self.settings_html() {
+            Some((key, html)) => self.html_view.show(key, &html, true, window),
+            None => self.html_view.hide(),
         }
-        if self.composer.is_some() {
-            root_context.add("Composer");
-        }
-        if self.label_picker.is_some() {
-            root_context.add("LabelPicker");
-        }
-        if self.command_menu.is_some() {
-            root_context.add("ChoiceMenu");
-        }
-        div()
-            .key_context(root_context)
-            .track_focus(&self.focus)
+        let mut context = KeyContext::default();
+        context.add("MailApp");
+        context.add("Settings");
+        self.with_actions(div().key_context(context), cx)
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .bg(pal().bg)
+            .text_color(pal().text)
+            .text_sm()
+            .child(div().flex_1().min_h_0().flex().flex_row().child(self.render_settings(cx)))
+            .child(self.render_bar(Mode::Settings, cx))
+            .into_any_element()
+    }
+
+    fn with_actions(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        d
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::on_clear_search))
             .on_action(cx.listener(Self::toggle_read))
+            .on_action(cx.listener(|this, _: &ToggleUnreadOnly, _, cx| this.toggle_unread_only(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSortOrder, _, cx| this.toggle_sort_order(cx)))
             .on_action(cx.listener(Self::focus_list))
             .on_action(cx.listener(Self::compose))
             .on_action(cx.listener(|this, _: &Reply, w, cx| this.respond(Kind::Reply, w, cx)))
@@ -3777,16 +3895,77 @@ impl Render for MailApp {
             .on_action(cx.listener(|this, _: &ChoicePrev, _, cx| this.command_menu_move(-1, cx)))
             .on_action(cx.listener(|this, _: &ChoiceAccept, w, cx| this.command_menu_accept(w, cx)))
             .on_action(cx.listener(|this, _: &CloseChoices, w, cx| this.close_command_menu(w, cx)))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
-                if this.list_key(ev, w, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_action(cx.listener(|this, _: &GoInbox, w, cx| this.go_to("INBOX", w, cx)))
             .on_action(cx.listener(|this, _: &GoStarred, w, cx| this.go_to("[Gmail]/Starred", w, cx)))
             .on_action(cx.listener(|this, _: &GoSent, w, cx| this.go_to("[Gmail]/Sent Mail", w, cx)))
             .on_action(cx.listener(|this, _: &GoDrafts, w, cx| this.go_to("[Gmail]/Drafts", w, cx)))
             .on_action(cx.listener(|this, _: &GoAllMail, w, cx| this.go_to(ALL_MAIL, w, cx)))
+    }
+}
+
+impl Render for MailApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.width = window.viewport_size().width.as_f32();
+        self.track_status(cx);
+        let html = self
+            .reading()
+            .filter(|_| self.pending_send.is_none() && self.after_send.is_none() && self.sweep.is_none() && self.splash.is_none())
+            .and_then(|e| e.html.clone().map(|h| (e.key(), h)));
+        let reviewing = self.pending_send.is_some() || self.after_send.is_some();
+        let own = self.compose_html(cx).filter(|_| reviewing && self.sweep.is_none());
+        match (own, html) {
+            // Your own message: its images are yours, let them load.
+            (Some((key, html)), _) => self.html_view.show(key, &html, true, window),
+            (None, Some((key, html))) => {
+                let allow = self.images_allowed.contains(&key);
+                self.html_view.show(key, &html, allow, window)
+            }
+            (None, None) => self.html_view.hide(),
+        }
+        let counting_down = self.pending_send.is_some() || self.after_send.is_some();
+        let mode = if self.command_menu.is_some() {
+            Mode::Choices
+        } else if self.label_picker.is_some() {
+            Mode::Labels
+        } else if self.row_menu.is_some() {
+            Mode::Menu
+        } else if counting_down {
+            Mode::Countdown
+        } else if self.sweep.is_some() && !self.search.read(cx).focus_handle(cx).is_focused(window) {
+            Mode::Sweep
+        } else if self.search.read(cx).focus_handle(cx).is_focused(window) {
+            Mode::Search
+        } else {
+            Mode::List
+        };
+        let main_panes = self.sweep.is_none();
+        let writing_wide = self.settings.hide_list_when_writing && counting_down;
+        let go_pending = window
+            .pending_input_keystrokes()
+            .map(|k| k.len() == 1 && k[0].key == "g" && !k[0].modifiers.modified())
+            .unwrap_or(false);
+        // Views that cover the list mark the whole window, so list keys stay
+        // off wherever focus lands (a click on blank space focuses the root).
+        let mut root_context = KeyContext::default();
+        root_context.add("MailApp");
+        if self.sweep.is_some() {
+            root_context.add("Sweep");
+        }
+        if self.label_picker.is_some() {
+            root_context.add("LabelPicker");
+        }
+        if self.command_menu.is_some() {
+            root_context.add("ChoiceMenu");
+        }
+        let root = div()
+            .key_context(root_context)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                if this.list_key(ev, w, cx) {
+                    cx.stop_propagation();
+                }
+            }));
+        self.with_actions(root, cx)
             .size_full()
             .overflow_hidden()
             .flex()
@@ -3803,20 +3982,10 @@ impl Render for MailApp {
                     .flex()
                     .flex_row()
                     .child(self.render_sidebar(cx))
-                    .when(self.settings_view.is_some(), |d| d.child(self.render_settings(cx)))
-                    .when(self.settings_view.is_none() && self.sweep.is_some(), |d| d.child(self.render_sweep(cx)))
+                    .when(self.sweep.is_some(), |d| d.child(self.render_sweep(cx)))
                     .when(main_panes && !writing_wide, |d| d.child(self.render_list(cx)))
-                    .when(main_panes && writing_wide && self.composer.is_some(), |d| {
-                        if self.settings.blocks_open && !self.compact() {
-                            d.child(self.render_blocks_panel(cx).into_any_element())
-                        } else {
-                            d.child(self.render_blocks_ribbon(cx).into_any_element())
-                        }
-                    })
                     .when(main_panes, |d| d.child(if counting_down {
                         self.render_send_review(cx).into_any_element()
-                    } else if self.composer.is_some() {
-                        self.render_composer(cx).into_any_element()
                     } else {
                         self.render_reader(cx).into_any_element()
                     })),

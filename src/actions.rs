@@ -602,7 +602,7 @@ impl MailApp {
         let d = ev.delta.pixel_delta(px(20.));
         let (dx, dy) = (d.x.as_f32(), d.y.as_f32());
         let ended = matches!(ev.touch_phase, TouchPhase::Ended);
-        if self.row_menu.is_some() || self.composer.is_some() {
+        if self.row_menu.is_some() {
             return;
         }
         if std::time::Instant::now() < self.swipe_quiet_until {

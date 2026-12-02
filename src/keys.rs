@@ -19,6 +19,8 @@ actions!(
         FocusList,
         ClearSearch,
         ToggleRead,
+        ToggleUnreadOnly,
+        ToggleSortOrder,
         ToggleHints,
         GoInbox,
         GoStarred,
@@ -450,6 +452,8 @@ fn defaults() -> (Vec<Def>, Vec<Hint>) {
         .bind("down", SelectNext, List, None)
         .bind("up", SelectPrev, List, None)
         .bind("u", ToggleRead, List, Some(("u", "read/unread")))
+        .bind("shift-u", ToggleUnreadOnly, List, None)
+        .bind("shift-o", ToggleSortOrder, List, None)
         .bind("shift-cmd-u", ToggleRead, List, None)
         .bind("/", FocusSearch, List, Some(("/", "search")))
         .bind("c", Compose, List, Some(("c", "compose")))

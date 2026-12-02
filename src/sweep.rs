@@ -126,9 +126,6 @@ fn to_wit(r: &SenderStat) -> wasm_host::Sender {
 
 impl MailApp {
     pub fn open_sweep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.is_some() {
-            return;
-        }
         let Some(host) = self.wasm.clone() else {
             self.status = "Plugins are still loading".into();
             self.status_is_error = false;

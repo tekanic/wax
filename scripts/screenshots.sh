@@ -33,13 +33,13 @@ EOF
 swiftc -O "$work/winid.swift" -o "$work/winid"
 
 shoot() {
-  local view=$1 size=${2:-1440 900}
+  local view=$1 size=${2:-1440 900} title=${4:-}
   echo "windowed $pos $size" > "$home/Library/Application Support/gpui-mail/window.txt"
   env HOME="$home" WAX_DEMO=1 WAX_DEMO_VIEW=$view "$bin" >/dev/null 2>&1 &
   local pid=$!
   sleep 7
   local id
-  id=$("$work/winid" $pid)
+  if [ -n "$title" ]; then id=$("$work/winid" $pid "$title"); else id=$("$work/winid" $pid); fi
   screencapture -x -o -l$id "$work/$view.png"
   kill $pid; wait $pid 2>/dev/null || true
   sips -Z 2200 "$work/$view.png" --out "$work/$view-web.png" >/dev/null
@@ -48,7 +48,9 @@ shoot() {
 }
 
 mkdir -p docs/shots
-for v in inbox light phishing compose fill tables signature sweep plugins newsletter; do shoot $v; done
+for v in inbox light phishing sweep newsletter; do shoot $v; done
+for v in compose fill tables; do shoot $v "1440 900" $v "New Message"; done
+for v in signature plugins; do shoot $v "1440 900" $v "Settings"; done
 
 echo "windowed $pos 1440 900" > "$home/Library/Application Support/gpui-mail/window.txt"
 env HOME="$home" WAX_DEMO=1 WAX_DEMO_VIEW=about "$bin" >/dev/null 2>&1 &
