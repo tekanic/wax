@@ -3777,7 +3777,7 @@ impl MailApp {
         let mut context = KeyContext::default();
         context.add("MailApp");
         context.add("Composer");
-        let blocks = if self.settings.blocks_open && !self.compact() {
+        let blocks = if self.settings.blocks_open {
             self.render_blocks_panel(cx).into_any_element()
         } else {
             self.render_blocks_ribbon(cx).into_any_element()

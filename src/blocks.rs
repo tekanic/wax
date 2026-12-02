@@ -550,7 +550,7 @@ impl MailApp {
         if let Some(e) = &self.block_editor {
             return div()
                 .id("blocks-panel")
-                .w(px(340.))
+                .w(px((self.width - 400.).clamp(240., 340.)))
                 .flex_none()
                 .h_full()
                 .px_3()
