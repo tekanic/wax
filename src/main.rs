@@ -2347,7 +2347,7 @@ impl MailApp {
                         }
                         Ok(_) => {}
                         Err(err) => {
-                            this.status = format!("{account}: {err:#}").into();
+                            this.status = format!("Could not connect to {account}: {err:#}").into();
                             this.status_is_error = true;
                             cx.notify();
                         }

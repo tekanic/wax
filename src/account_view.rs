@@ -587,7 +587,7 @@ impl MailApp {
                         this.has_more = false;
                     }
                     Err(err) => {
-                        this.status = format!("{account}: {err:#}").into();
+                        this.status = format!("Could not refresh {account}: {err:#}").into();
                         this.status_is_error = true;
                         cx.notify();
                     }

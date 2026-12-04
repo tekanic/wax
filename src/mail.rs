@@ -154,6 +154,16 @@ impl Session {
         }
     }
 
+    fn retry_safe<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
+        match f(self) {
+            Err(e) if is_dropped(&e) || is_interrupted(&e) => {
+                self.reconnect()?;
+                f(self)
+            }
+            other => other,
+        }
+    }
+
     fn stamp(&self, mut list: Vec<Envelope>) -> Vec<Envelope> {
         let a: gpui_kit::SharedString = self.account.clone().into();
         for e in &mut list {
@@ -173,7 +183,7 @@ impl Session {
 
     /// Mailbox names, INBOX first, Gmail's virtual folders after.
     pub fn mailboxes(&mut self) -> Result<Vec<String>> {
-        self.retry(|s| s.mailboxes_once())
+        self.retry_safe(|s| s.mailboxes_once())
     }
 
     fn mailboxes_once(&mut self) -> Result<Vec<String>> {
@@ -196,7 +206,7 @@ impl Session {
     }
 
     fn envelopes_unstamped(&mut self, mailbox: &str, count: u32) -> Result<Vec<Envelope>> {
-        self.retry(|s| s.envelopes_unstamped_once(mailbox, count))
+        self.retry_safe(|s| s.envelopes_unstamped_once(mailbox, count))
     }
 
     fn envelopes_unstamped_once(&mut self, mailbox: &str, count: u32) -> Result<Vec<Envelope>> {
@@ -217,7 +227,7 @@ impl Session {
     }
 
     fn envelopes_page_unstamped(&mut self, mailbox: &str, page: u32, size: u32) -> Result<Vec<Envelope>> {
-        self.retry(|s| s.envelopes_page_unstamped_once(mailbox, page, size))
+        self.retry_safe(|s| s.envelopes_page_unstamped_once(mailbox, page, size))
     }
 
     fn envelopes_page_unstamped_once(&mut self, mailbox: &str, page: u32, size: u32) -> Result<Vec<Envelope>> {
@@ -260,7 +270,7 @@ impl Session {
     }
 
     pub fn uids_by_message_id(&mut self, mailbox: &str, message_id: &str) -> Result<Vec<String>> {
-        self.retry(|s| s.uids_by_message_id_once(mailbox, message_id))
+        self.retry_safe(|s| s.uids_by_message_id_once(mailbox, message_id))
     }
 
     fn uids_by_message_id_once(&mut self, mailbox: &str, message_id: &str) -> Result<Vec<String>> {
@@ -280,7 +290,7 @@ impl Session {
     /// A conversation's messages from All Mail (your replies included),
     /// headers only, newest `limit`.
     pub fn thread(&mut self, thread: &str, limit: usize) -> Result<Vec<Envelope>> {
-        let list = self.retry(|s| s.thread_once(thread, limit))?;
+        let list = self.retry_safe(|s| s.thread_once(thread, limit))?;
         Ok(self.stamp(list))
     }
 
@@ -312,7 +322,8 @@ impl Session {
     /// (UIDNEXT, unread, total) of a mailbox without opening it: cheap
     /// enough to ask every few seconds.
     pub fn status(&mut self, mailbox: &str) -> Result<(u64, u64, u64)> {
-        let bytes = self.raw(&[format!("STATUS {} (UIDNEXT UNSEEN MESSAGES)", imap_quote(mailbox))])?;
+        let commands = [format!("STATUS {} (UIDNEXT UNSEEN MESSAGES)", imap_quote(mailbox))];
+        let bytes = self.retry_safe(|s| s.raw_once(&commands))?;
         let text = String::from_utf8_lossy(&bytes);
         let line = text.lines().find(|l| l.starts_with("* STATUS")).ok_or_else(|| anyhow!("no STATUS reply"))?;
         let field = |key: &str| -> Option<u64> {
@@ -359,7 +370,7 @@ impl Session {
     }
 
     fn headers_in_range_unstamped(&mut self, mailbox: &str, lo: u64, hi: u64) -> Result<Vec<Envelope>> {
-        self.retry(|s| s.headers_in_range_unstamped_once(mailbox, lo, hi))
+        self.retry_safe(|s| s.headers_in_range_unstamped_once(mailbox, lo, hi))
     }
 
     fn headers_in_range_unstamped_once(&mut self, mailbox: &str, lo: u64, hi: u64) -> Result<Vec<Envelope>> {
@@ -372,7 +383,7 @@ impl Session {
 
     /// Raw To/Cc/Subject/Date headers of the newest `n` messages (debugging).
     pub fn recent_headers(&mut self, mailbox: &str, n: u64) -> Result<String> {
-        self.retry(|s| s.recent_headers_once(mailbox, n))
+        self.retry_safe(|s| s.recent_headers_once(mailbox, n))
     }
 
     fn recent_headers_once(&mut self, mailbox: &str, n: u64) -> Result<String> {
@@ -388,7 +399,7 @@ impl Session {
     /// (name, email, unix time) for every To/Cc recipient of messages with a
     /// UID in `lo..=hi` of `mailbox` (the Sent folder). Read-only.
     pub fn recipients_in_range(&mut self, mailbox: &str, lo: u64, hi: u64) -> Result<Vec<(String, String, i64)>> {
-        self.retry(|s| s.recipients_in_range_once(mailbox, lo, hi))
+        self.retry_safe(|s| s.recipients_in_range_once(mailbox, lo, hi))
     }
 
     fn recipients_in_range_once(&mut self, mailbox: &str, lo: u64, hi: u64) -> Result<Vec<(String, String, i64)>> {
@@ -421,7 +432,7 @@ impl Session {
     }
 
     fn search_unstamped(&mut self, mailbox: &str, query: &str, count: u32) -> Result<Vec<Envelope>> {
-        self.retry(|s| s.search_unstamped_once(mailbox, query, count))
+        self.retry_safe(|s| s.search_unstamped_once(mailbox, query, count))
     }
 
     fn search_unstamped_once(&mut self, mailbox: &str, query: &str, count: u32) -> Result<Vec<Envelope>> {
@@ -515,7 +526,7 @@ impl Session {
     /// Set or clear \\Seen on one message. On Gmail this is the read state
     /// of the conversation copy in every label.
     pub fn set_seen(&mut self, mailbox: &str, id: &str, seen: bool) -> Result<()> {
-        self.retry(|s| s.set_seen_once(mailbox, id, seen))
+        self.retry_safe(|s| s.set_seen_once(mailbox, id, seen))
     }
 
     fn set_seen_once(&mut self, mailbox: &str, id: &str, seen: bool) -> Result<()> {
@@ -528,7 +539,7 @@ impl Session {
 
     /// What a reply or forward needs from one message.
     pub fn original(&mut self, mailbox: &str, id: &str) -> Result<crate::compose::Original> {
-        self.retry(|s| s.original_once(mailbox, id))
+        self.retry_safe(|s| s.original_once(mailbox, id))
     }
 
     fn original_once(&mut self, mailbox: &str, id: &str) -> Result<crate::compose::Original> {
@@ -844,7 +855,7 @@ impl Session {
     /// Body of one message: readable text (always) and the original HTML
     /// part when the message has one.
     pub fn body(&mut self, mailbox: &str, id: &str) -> Result<(String, Option<String>, Vec<crate::model::Attachment>)> {
-        self.retry(|s| s.body_once(mailbox, id))
+        self.retry_safe(|s| s.body_once(mailbox, id))
     }
 
     fn body_once(&mut self, mailbox: &str, id: &str) -> Result<(String, Option<String>, Vec<crate::model::Attachment>)> {
@@ -874,7 +885,7 @@ impl Session {
     }
 
     pub fn content(&mut self, mailbox: &str, id: &str) -> Result<Content> {
-        self.retry(|s| s.content_once(mailbox, id))
+        self.retry_safe(|s| s.content_once(mailbox, id))
     }
 
     fn content_once(&mut self, mailbox: &str, id: &str) -> Result<Content> {
@@ -884,7 +895,7 @@ impl Session {
 
     /// The bytes of attachment `index` (as listed by `body`).
     pub fn attachment(&mut self, mailbox: &str, id: &str, index: usize) -> Result<(String, Vec<u8>)> {
-        self.retry(|s| s.attachment_once(mailbox, id, index))
+        self.retry_safe(|s| s.attachment_once(mailbox, id, index))
     }
 
     fn attachment_once(&mut self, mailbox: &str, id: &str, index: usize) -> Result<(String, Vec<u8>)> {
@@ -1125,6 +1136,13 @@ pub fn is_dropped(e: &anyhow::Error) -> bool {
         return false;
     }
     ["broken pipe", "os error 32", "connection reset", "os error 54", "not connected", "dropped before sending", "* bye"]
+        .iter()
+        .any(|k| text.contains(k))
+}
+
+pub fn is_interrupted(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}").to_lowercase();
+    ["may have gone through", "os error 35", "temporarily unavailable", "timed out", "close_notify", "unexpected eof", "connection closed"]
         .iter()
         .any(|k| text.contains(k))
 }
@@ -1490,7 +1508,7 @@ mod quote_tests {
 
 #[cfg(test)]
 mod label_tests {
-    use super::{is_dropped, parse_gm_labels, parse_header_fetch, thread_id};
+    use super::{is_dropped, is_interrupted, parse_gm_labels, parse_header_fetch, thread_id, SENT_NOTE};
 
     #[test]
     fn connection_slots_are_capped_and_returned() {
@@ -1520,6 +1538,9 @@ mod label_tests {
         // Sent, then silence or a break: never repeated.
         assert!(!is_dropped(&anyhow::anyhow!("the connection broke while Gmail was working on it; it may have gone through (Broken pipe)")));
         assert!(!is_dropped(&anyhow::anyhow!("Resource temporarily unavailable (os error 35)")));
+        assert!(is_interrupted(&anyhow::anyhow!("Resource temporarily unavailable (os error 35)")));
+        assert!(is_interrupted(&anyhow::anyhow!("{SENT_NOTE} (peer closed connection without sending TLS close_notify)")));
+        assert!(!is_interrupted(&anyhow::anyhow!("IMAP: gm0 NO [NONEXISTENT] Unknown Mailbox")));
         assert!(!is_dropped(&anyhow::anyhow!("IMAP: gm1 NO [ALREADYEXISTS] Duplicate folder name")));
     }
 
