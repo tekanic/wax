@@ -45,9 +45,10 @@ pub fn apply_sender(session: &SharedSession, store: &SharedStore, acct: &str, em
 
 /// A decision about a sender empties their Lobby: back to the Inbox for
 /// "keep", else into `dest`. Nothing to do when there's no Lobby.
-pub fn release_lobby(session: &SharedSession, email: &str, dest: &str) -> anyhow::Result<usize> {
+pub fn release_lobby(session: &SharedSession, store: &SharedStore, acct: &str, email: &str, dest: &str) -> anyhow::Result<usize> {
     let Ok(ids) = session.lock().unwrap().uids_from(LOBBY, email) else { return Ok(0) };
     if ids.is_empty() {
+        store.lock().unwrap().remove_from(acct, LOBBY, email)?;
         return Ok(0);
     }
     if dest == KEEP {
@@ -57,6 +58,7 @@ pub fn release_lobby(session: &SharedSession, email: &str, dest: &str) -> anyhow
         session.lock().unwrap().copy_ids(LOBBY, dest, &ids)?;
         session.lock().unwrap().move_ids(LOBBY, ALL_MAIL, &ids)?;
     }
+    store.lock().unwrap().remove_from(acct, LOBBY, email)?;
     Ok(ids.len())
 }
 
@@ -375,7 +377,7 @@ impl MailApp {
                     } else {
                         apply_sender(&session, &store, &acct, &email, &dest)?
                     };
-                    let lobby = release_lobby(&session, &email, &dest)?;
+                    let lobby = release_lobby(&session, &store, &acct, &email, &dest)?;
                     anyhow::Ok(n + lobby)
                 })
                 .await;

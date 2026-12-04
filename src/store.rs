@@ -698,6 +698,14 @@ impl Store {
     }
 
     /// Forget cached Inbox copies from a sender (after filing them).
+    pub fn remove_from(&self, account: &str, mailbox: &str, email: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM envelopes WHERE account = ?1 AND lower(mailbox) = lower(?2) AND lower(from_email) = ?3",
+            params![account, mailbox, email],
+        )?;
+        Ok(())
+    }
+
     pub fn remove_inbox_from(&self, account: &str, email: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM envelopes WHERE account = ?1 AND lower(mailbox) = 'inbox' AND lower(from_email) = ?2",
@@ -986,6 +994,19 @@ mod thread_tests {
         let p = vec![("Ann, Jr.".to_string(), "ann@x.com".to_string()), ("".to_string(), "bob@x.com".to_string())];
         assert_eq!(decode_people(&encode_people(&p)), p);
         assert!(decode_people("").is_empty());
+    }
+
+    #[test]
+    fn deciding_a_sender_clears_their_lobby_copy() {
+        let mut store = scratch("lobby");
+        let me = "me@x.com";
+        store
+            .upsert_envelopes(me, &[envelope("Lobby", "1", "new@shop.com"), envelope("Lobby", "2", "other@x.com"), envelope("INBOX", "3", "new@shop.com")])
+            .unwrap();
+        store.remove_from(me, "Lobby", "new@shop.com").unwrap();
+        assert!(store.lookup(me, "Lobby", "1").is_none());
+        assert!(store.lookup(me, "Lobby", "2").is_some());
+        assert!(store.lookup(me, "INBOX", "3").is_some());
     }
 
     #[test]

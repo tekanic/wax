@@ -337,7 +337,7 @@ impl MailApp {
             return;
         }
         let previous = self.rule_in(&acct, &email);
-        if previous.as_deref() == Some(dest) {
+        if previous.as_deref() == Some(dest) && self.folder() != Folder::Lobby {
             self.status = format!("{} is already set to {}", e.from, if dest == sweep::KEEP { "stay in the Inbox" } else { dest }).into();
             self.status_is_error = false;
             cx.notify();
