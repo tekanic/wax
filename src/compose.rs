@@ -348,24 +348,7 @@ pub fn build_message(
         .date(chrono::Utc::now().timestamp())
         ;
     let (text, html) = render_bodies(d, sig, false);
-    b = b.text_body(text).html_body(html);
-    if let Some((mime, bytes)) = sig.filter(|s| s.has_logo()).and_then(|s| s.logo.clone()) {
-        b = b.inline(mime, "sig-logo", bytes);
-    }
-    if let Some((mime, bytes)) = sig.filter(|s| s.has_logo2()).and_then(|s| s.logo2.clone()) {
-        b = b.inline(mime, "sig-logo2", bytes);
-    }
-    for path in &d.attachments {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "attachment".into());
-                b = b.attachment(crate::attach::mime_for(path), name, bytes);
-            }
-            // A draft keeps its place even if a file went missing; a send stops.
-            Err(e) if strict => return Err(anyhow!("Could not read {}: {e}", path.display())),
-            Err(_) => {}
-        }
-    }
+    b = b.body(mime_tree(d, sig, text, html, strict)?);
     if let Some(to) = to {
         b = b.to(to);
     }
@@ -382,6 +365,53 @@ pub fn build_message(
         b = b.references(d.references.clone());
     }
     Ok((b.write_to_vec()?, message_id))
+}
+
+/// mixed( related( alternative(text, html), logos ), attachments ). Logos
+/// must sit in multipart/related next to the HTML that references them,
+/// or clients like Apple Mail show them a second time below the message.
+fn mime_tree(
+    d: &Draft,
+    sig: Option<&crate::signature::Signature>,
+    text: String,
+    html: String,
+    strict: bool,
+) -> Result<mail_builder::mime::MimePart<'static>> {
+    use mail_builder::mime::MimePart;
+    let mut body = MimePart::new(
+        "multipart/alternative",
+        vec![MimePart::new("text/plain", text), MimePart::new("text/html", html)],
+    );
+    let mut logos = Vec::new();
+    if let Some((mime, bytes)) = sig.filter(|s| s.has_logo()).and_then(|s| s.logo.clone()) {
+        logos.push(MimePart::new(mime, bytes).inline().cid("sig-logo"));
+    }
+    if let Some((mime, bytes)) = sig.filter(|s| s.has_logo2()).and_then(|s| s.logo2.clone()) {
+        logos.push(MimePart::new(mime, bytes).inline().cid("sig-logo2"));
+    }
+    if !logos.is_empty() {
+        let mut parts = vec![body];
+        parts.extend(logos);
+        body = MimePart::new("multipart/related", parts);
+    }
+    let mut files = Vec::new();
+    for path in &d.attachments {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "attachment".into());
+                files.push(MimePart::new(crate::attach::mime_for(path), bytes).attachment(name));
+            }
+            // A draft keeps its place even if a file went missing; a send stops.
+            Err(e) if strict => return Err(anyhow!("Could not read {}: {e}", path.display())),
+            Err(_) => {}
+        }
+    }
+    if !files.is_empty() {
+        let mut parts = vec![body];
+        parts.extend(files);
+        body = MimePart::new("multipart/mixed", parts);
+    }
+    Ok(body)
 }
 
 /// Every address the message goes to: To, Cc and Bcc, without repeats.
@@ -449,6 +479,89 @@ mod tests {
         assert!(logo.is_some(), "logo travels inline");
         // Monospace reaches the HTML.
         assert!(html.contains("Menlo"));
+    }
+
+    fn parent_types(raw: &[u8]) -> Vec<(String, Option<String>, String)> {
+        use mail_parser::{MimeHeaders, PartType};
+        let msg = mail_parser::MessageParser::default().parse(raw).unwrap();
+        let kind = |i: usize| {
+            let ct = msg.parts[i].content_type().unwrap();
+            format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or_default()).to_lowercase()
+        };
+        let mut out = vec![(kind(0), None, String::new())];
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            if let PartType::Multipart(kids) = &msg.parts[i].body {
+                for &k in kids {
+                    let k = k as usize;
+                    out.push((kind(k), msg.parts[k].content_id().map(str::to_string), kind(i)));
+                    stack.push(k);
+                }
+            }
+        }
+        out
+    }
+
+    fn logo_draft(logos: u8, attach: bool) -> (Draft, crate::signature::Signature) {
+        let mut d = Draft::new();
+        d.to = "jim@example.com".into();
+        d.body = "Hi".into();
+        if attach {
+            let dir = std::env::temp_dir().join(format!("wax-related-{}-{logos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("report.pdf");
+            std::fs::write(&file, b"%PDF-1.4").unwrap();
+            d.attachments = vec![file];
+        }
+        let mut sig = crate::signature::Signature::new("Work");
+        let png = ("image/png".to_string(), vec![0x89, b'P', b'N', b'G']);
+        if logos == 2 {
+            sig.layout = crate::signature::Layout::TwoLogos;
+            sig.logo2 = Some(png.clone());
+        } else {
+            sig.layout = crate::signature::Layout::LogoLeft;
+        }
+        sig.logo = Some(png);
+        (d, sig)
+    }
+
+    #[test]
+    fn signature_logos_never_travel_as_loose_parts() {
+        for (logos, attach) in [(1, false), (1, true), (2, false), (2, true)] {
+            let (d, sig) = logo_draft(logos, attach);
+            let (raw, _) = build_message(&d, "me@example.com", true, Some(&sig)).unwrap();
+            let tree = parent_types(&raw);
+            let (_, html) = render_bodies(&d, Some(&sig), false);
+            let images: Vec<_> = tree.iter().filter(|(k, _, _)| k.starts_with("image/")).collect();
+            assert_eq!(images.len(), logos as usize, "{tree:?}");
+            for (_, cid, parent) in &images {
+                assert_eq!(parent, "multipart/related", "logo outside related: {tree:?}");
+                let cid = cid.as_deref().expect("logo has a Content-ID");
+                assert!(html.contains(&format!("cid:{cid}")), "html must reference {cid}");
+            }
+            let root = &tree[0].0;
+            if attach {
+                assert_eq!(root, "multipart/mixed", "{tree:?}");
+                let pdf = tree.iter().find(|(k, _, _)| k == "application/pdf").unwrap();
+                assert_eq!(pdf.2, "multipart/mixed", "{tree:?}");
+            } else {
+                assert_eq!(root, "multipart/related", "no attachments means no mixed: {tree:?}");
+            }
+            for f in &d.attachments {
+                let _ = std::fs::remove_dir_all(f.parent().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn plain_message_has_no_related_or_mixed_wrapper() {
+        let mut d = Draft::new();
+        d.to = "jim@example.com".into();
+        d.body = "Hi".into();
+        let (raw, _) = build_message(&d, "me@example.com", true, None).unwrap();
+        let tree = parent_types(&raw);
+        assert_eq!(tree[0].0, "multipart/alternative", "{tree:?}");
+        assert!(!tree.iter().any(|(k, _, _)| k.starts_with("image/")), "{tree:?}");
     }
 
     #[test]
