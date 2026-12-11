@@ -22,10 +22,19 @@ impl Guest for Phishing {
 
     fn on_message_received(m: Envelope, _reason: CheckReason) -> Vec<Action> {
         let Some(from) = m.from.first() else { return Vec::new() };
-        if knows_sender(&m) {
-            return Vec::new();
-        }
         let settings = check::settings(&config());
+        if knows_sender(&m) {
+            let forged = read_message(&m.account, &m.mailbox, &m.id).is_ok_and(|c| check::spoofed(&c.headers));
+            if !forged {
+                return Vec::new();
+            }
+            let why = format!("it claims to be from {}, but Gmail couldn't confirm that (DMARC failed)", from.email);
+            return vec![
+                Action::AddLabel(settings.label.clone()),
+                Action::Warn(format!("Possible phishing: {why}")),
+                Action::Notify(format!("Possible phishing: {why}")),
+            ];
+        }
         let contacts: Vec<Contact> = senders(&m.account, 300)
             .unwrap_or_default()
             .into_iter()

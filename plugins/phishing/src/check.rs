@@ -279,6 +279,12 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> impl Iterator<Item
     headers.iter().filter(move |(k, _)| k.to_lowercase() == name).map(|(_, v)| v.as_str())
 }
 
+pub fn spoofed(headers: &[(String, String)]) -> bool {
+    header(headers, "authentication-results")
+        .map(str::to_lowercase)
+        .any(|a| a.contains("mx.google.com") && a.contains("dmarc=fail"))
+}
+
 pub fn host(url: &str) -> Option<String> {
     let rest = url.trim().split_once("://").filter(|(scheme, _)| matches!(scheme.to_lowercase().as_str(), "http" | "https"))?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -312,15 +318,19 @@ pub fn check_body(m: &Mail, b: &Body, contacts: &[Contact], settings: &Settings,
         v.reasons.push(why);
     };
     let dom = domain(m.email);
-    if dom.is_empty() || settings.trust.iter().any(|t| belongs(&dom, t)) {
+    if dom.is_empty() {
+        return v;
+    }
+    if spoofed(b.headers) {
+        add(3, format!("Gmail couldn't confirm it really came from {dom} (DMARC failed)"));
+    }
+    if settings.trust.iter().any(|t| belongs(&dom, t)) {
         return v;
     }
     let site = base(&dom);
     if let Some(auth) = header(b.headers, "authentication-results").find(|a| a.to_lowercase().contains("mx.google.com")) {
         let a = auth.to_lowercase();
-        if a.contains("dmarc=fail") {
-            add(3, format!("Gmail couldn't confirm it really came from {dom} (DMARC failed)"));
-        } else if (a.contains("spf=fail") || a.contains("dkim=fail")) && !a.contains("dkim=pass") {
+        if !a.contains("dmarc=fail") && (a.contains("spf=fail") || a.contains("dkim=fail")) && !a.contains("dkim=pass") {
             add(1, format!("Gmail couldn't fully check it came from {dom}"));
         }
     }
@@ -502,6 +512,20 @@ mod tests {
             &settings(""),
             false,
         )
+    }
+
+    #[test]
+    fn a_trusted_domain_still_needs_to_pass_dmarc() {
+        let headers = vec![("Authentication-Results".to_string(), "mx.google.com; spf=fail; dmarc=fail (p=NONE)".to_string())];
+        let none: Vec<(String, String)> = Vec::new();
+        let trusting = settings("trust = \"emco.com\"\n");
+        let mail = Mail { name: "CEO", email: "ceo@emco.com", subject: "", me: &[] };
+        let forged = check_body(&mail, &Body { text: "", links: &none, headers: &headers, attachments: &[] }, &[], &trusting, false);
+        assert!(forged.score >= THRESHOLD, "{forged:?}");
+        let real = check_body(&mail, &Body { text: "", links: &none, headers: &none, attachments: &[] }, &[], &trusting, false);
+        assert_eq!(real.score, 0);
+        assert!(spoofed(&headers));
+        assert!(!spoofed(&[("Authentication-Results".into(), "mx.google.com; dmarc=pass".into())]));
     }
 
     #[test]
