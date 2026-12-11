@@ -737,24 +737,29 @@ impl MailApp {
                     this.connect_attempts = 0;
                     this.session = Some(Arc::new(Mutex::new(session)));
                     this.online = true;
+                    let viewing = this.active().map(|m| m.name.to_string());
+                    let moved_on = this.unified || viewing.as_deref().is_some_and(|v| v != target);
+                    let show = if moved_on { viewing.unwrap_or_else(|| target.clone()) } else { target.clone() };
                     this.mailboxes = items;
                     this.active_mailbox = this
                         .mailboxes
                         .iter()
-                        .position(|m| m.name.as_ref() == target)
+                        .position(|m| m.name.as_ref() == show)
                         .unwrap_or(0);
                     log_timing("main connection + refresh", started);
                     this.start_sync(cx);
                     this.refresh_folders(cx);
                     this.status = acct.to_string().into();
                     this.status_is_error = false;
-                    if this.query.is_empty() {
-                        let list = this.apply_rules_to_inbox(list, cx);
-                        this.set_envelopes(list, cx);
-                    } else {
+                    if !this.query.is_empty() {
                         // A search typed while connecting: ask Gmail now.
                         let query = this.query.clone();
                         this.search_servers(query, cx);
+                    } else if !moved_on {
+                        let list = this.apply_rules_to_inbox(list, cx);
+                        this.set_envelopes(list, cx);
+                    } else if !this.unified {
+                        this.refresh_open_folder(cx);
                     }
                 }
                 Err(err) => {
@@ -2489,6 +2494,7 @@ impl MailApp {
         // Then refresh from the server.
         let Some(session) = self.session.clone() else { return };
         let store = self.store.clone();
+        let opened_in = acct.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mailbox = item.name.to_string();
             let result = cx
@@ -2506,7 +2512,7 @@ impl MailApp {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.active().map(|m| &m.name) != Some(&item.name) || !this.query.is_empty() {
+                if this.unified || this.account != opened_in || this.active().map(|m| &m.name) != Some(&item.name) || !this.query.is_empty() {
                     return; // user moved on
                 }
                 match result {
