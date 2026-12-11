@@ -152,6 +152,9 @@ impl MailApp {
 
     pub fn snooze(&mut self, account: &str, targets: Vec<Envelope>, due: i64, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
+        if targets.iter().any(|e| !e.message_id.as_deref().is_some_and(mail::findable_message_id)) {
+            return self.say_error("Can't snooze this: a message in it has no usable Message-ID, so Wax couldn't bring it back".into(), cx);
+        }
         let mids: Vec<String> = targets.iter().filter_map(|e| e.message_id.clone()).collect();
         if mids.is_empty() {
             return self.say_error("Can't snooze this message: it has no Message-ID".into(), cx);

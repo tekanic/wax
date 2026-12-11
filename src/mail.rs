@@ -285,10 +285,10 @@ impl Session {
     }
 
     fn uids_by_message_id_once(&mut self, mailbox: &str, message_id: &str) -> Result<Vec<String>> {
-        let id = message_id.trim().trim_start_matches('<').trim_end_matches('>');
-        if id.is_empty() || id.contains(['"', '\\', '\r', '\n']) {
+        if !findable_message_id(message_id) {
             return Ok(Vec::new());
         }
+        let id = message_id.trim().trim_start_matches('<').trim_end_matches('>');
         let found = self.raw(&[format!("EXAMINE {}", imap_quote(mailbox)), format!("UID SEARCH X-GM-RAW {}", imap_quote(&format!("rfc822msgid:{id}")))])?;
         let text = String::from_utf8_lossy(&found);
         Ok(text
@@ -1184,6 +1184,11 @@ fn ensure_trash_or_spam(mailbox: &str) -> Result<()> {
     } else {
         Err(anyhow!("Refusing to delete forever outside Trash and Spam ({mailbox})"))
     }
+}
+
+pub fn findable_message_id(message_id: &str) -> bool {
+    let id = message_id.trim().trim_start_matches('<').trim_end_matches('>');
+    !id.is_empty() && !id.contains(['"', '\\', '\r', '\n'])
 }
 
 fn one_line(command: &str) -> bool {
