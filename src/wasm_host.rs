@@ -176,6 +176,9 @@ impl wax::plugin::host::Host for State {
         if !self.grants.contains(&Permission::ReadEnvelopes) {
             return Err("needs read-envelopes".into());
         }
+        if account.is_empty() || !account.eq_ignore_ascii_case(&self.arrival.account) {
+            return Err("only the account being handled now can be read".into());
+        }
         let store = self.store.as_ref().ok_or("the mail cache isn't open yet")?;
         let stats = store.lock().unwrap().sender_stats(&account, crate::ALL_MAIL, &account, limit.min(5000)).map_err(|e| format!("{e:#}"))?;
         let rules = crate::rules::load(&account).map(|(r, _)| r).unwrap_or_default();
@@ -439,7 +442,24 @@ impl Host {
         (0..self.plugins.len()).filter(|&i| self.reads(i)).map(|i| (self.plugins[i].id.clone(), self.plugins[i].version())).collect()
     }
 
+    /// Run `f` with `account` as the account being handled, unless the
+    /// caller already set one: host calls only reach that account's mail.
+    fn for_account<T>(&mut self, account: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.arrival.account.is_empty() {
+            return f(self);
+        }
+        self.arrival.account = account.to_string();
+        let out = f(self);
+        self.arrival.account.clear();
+        out
+    }
+
     pub fn check(&mut self, message: &Envelope, reason: CheckReason, only: Option<&str>) -> (Vec<(String, Vec<Action>)>, Vec<String>) {
+        let account = message.account.clone();
+        self.for_account(&account, |h| h.check_now(message, reason, only))
+    }
+
+    fn check_now(&mut self, message: &Envelope, reason: CheckReason, only: Option<&str>) -> (Vec<(String, Vec<Action>)>, Vec<String>) {
         let mut out = Vec::new();
         let mut problems = Vec::new();
         for i in 0..self.plugins.len() {
@@ -472,6 +492,11 @@ impl Host {
     }
 
     pub fn run_command(&mut self, id: &str, command: &str, choice: Option<&str>, message: Option<&Envelope>) -> (Vec<Action>, Vec<String>) {
+        let account = message.map(|m| m.account.clone()).unwrap_or_default();
+        self.for_account(&account, |h| h.run_command_now(id, command, choice, message))
+    }
+
+    fn run_command_now(&mut self, id: &str, command: &str, choice: Option<&str>, message: Option<&Envelope>) -> (Vec<Action>, Vec<String>) {
         let mut problems = Vec::new();
         let Some(i) = self.plugins.iter().position(|p| p.id == id) else { return (Vec::new(), problems) };
         if !self.plugins[i].running() {
@@ -517,6 +542,10 @@ impl Host {
 
     /// The first running plugin's sender view (the Sweep), as (plugin id, view).
     pub fn sender_view(&mut self, account: &str) -> (Option<(String, SenderView)>, Vec<String>) {
+        self.for_account(account, |h| h.sender_view_now(account))
+    }
+
+    fn sender_view_now(&mut self, account: &str) -> (Option<(String, SenderView)>, Vec<String>) {
         let mut problems = Vec::new();
         for i in 0..self.plugins.len() {
             if !self.reads(i) {
@@ -531,6 +560,10 @@ impl Host {
 
     /// A view key pressed on a sender row of plugin `id`'s view.
     pub fn sender_key(&mut self, id: &str, account: &str, who: &Sender, key: &str) -> (Vec<Action>, Vec<String>) {
+        self.for_account(account, |h| h.sender_key_now(id, account, who, key))
+    }
+
+    fn sender_key_now(&mut self, id: &str, account: &str, who: &Sender, key: &str) -> (Vec<Action>, Vec<String>) {
         let mut problems = Vec::new();
         let Some(i) = self.plugins.iter().position(|p| p.id == id) else { return (Vec::new(), problems) };
         if !self.reads(i) {
