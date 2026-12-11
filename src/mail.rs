@@ -132,6 +132,7 @@ pub struct Session {
     _slot: Slot,
     /// The account it's logged in to; stamped on every message it returns.
     pub account: String,
+    out_of_step: bool,
 }
 
 impl Session {
@@ -139,12 +140,21 @@ impl Session {
     fn reconnect(&mut self) -> Result<()> {
         // Same slot: the dead connection is replaced, not added to.
         self.client = login(&self.account)?;
+        self.out_of_step = false;
+        Ok(())
+    }
+
+    fn back_in_step(&mut self) -> Result<()> {
+        if self.out_of_step {
+            self.reconnect()?;
+        }
         Ok(())
     }
 
     /// Run `f`; if the server had dropped the connection (idle timeout,
     /// sleep, Wi-Fi, an expired sign-in), log in again and run it once more.
     fn retry<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
+        self.back_in_step()?;
         match f(self) {
             Err(e) if is_dropped(&e) => {
                 self.reconnect()?;
@@ -155,6 +165,7 @@ impl Session {
     }
 
     fn retry_safe<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
+        self.back_in_step()?;
         match f(self) {
             Err(e) if is_dropped(&e) || is_interrupted(&e) => {
                 self.reconnect()?;
@@ -178,7 +189,7 @@ impl Session {
         }
         let slot = Slot::take(account)?;
         let client = login(account)?;
-        Ok(Self { client, _slot: slot, account: account.to_lowercase() })
+        Ok(Self { client, _slot: slot, account: account.to_lowercase(), out_of_step: false })
     }
 
     /// Mailbox names, INBOX first, Gmail's virtual folders after.
@@ -478,6 +489,7 @@ impl Session {
         if let Some(bad) = commands.iter().find(|c| !one_line(c)) {
             bail!("refused an IMAP command with a line break in it: {}", bad.escape_debug());
         }
+        self.back_in_step()?;
         let imap = self.client.imap.as_mut().ok_or_else(|| anyhow!("not connected"))?;
         let stream = &mut imap.inner.stream;
         let mut wire = Vec::new();
@@ -486,6 +498,7 @@ impl Session {
         }
         // Failing to send means nothing ran: safe to log in again and resend.
         stream.write_all(&wire).and_then(|_| stream.flush()).map_err(|e| anyhow!("connection dropped before sending ({e})"))?;
+        self.out_of_step = true;
         let last = format!("gm{} ", commands.len() - 1);
         let mut out = Vec::new();
         let mut buf = [0u8; 16 * 1024];
@@ -508,6 +521,7 @@ impl Session {
             }
             out.extend_from_slice(&buf[..n]);
             if let Some(line) = completion_line(&out, &last) {
+                self.out_of_step = false;
                 let status = line[last.len()..].split_whitespace().next().unwrap_or("");
                 if status != "OK" {
                     return Err(anyhow!("IMAP: {}", line.trim()));
