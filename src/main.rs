@@ -578,6 +578,9 @@ impl MailApp {
             }
         }
         app.settings = settings::Settings::load();
+        for p in files::settings_problems() {
+            errlog::record("", &p);
+        }
         for p in theme::reload() {
             errlog::record("", &p);
         }
