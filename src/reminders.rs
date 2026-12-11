@@ -203,13 +203,24 @@ impl MailApp {
                     for e in &targets {
                         by_box.entry(e.mailbox.clone()).or_default().push(e.id.clone());
                     }
-                    for (mailbox, ids) in by_box {
-                        s.copy_ids(&mailbox, SNOOZED, &ids)?;
-                        if mailbox.eq_ignore_ascii_case(mail::INBOX) {
-                            s.move_ids(mail::INBOX, ALL_MAIL, &ids)?;
+                    // Label everything as Snoozed first, then take it out of
+                    // the Inbox in one last step. If anything fails, take the
+                    // label back off, so nothing is left snoozed with no
+                    // reminder to bring it back.
+                    let labelled = by_box.iter().try_for_each(|(mailbox, ids)| s.copy_ids(mailbox, SNOOZED, ids));
+                    let inbox = by_box.iter().find(|(m, _)| m.eq_ignore_ascii_case(mail::INBOX)).map(|(_, ids)| ids.clone()).unwrap_or_default();
+                    let result = labelled.and_then(|()| if inbox.is_empty() { Ok(()) } else { s.move_ids(mail::INBOX, ALL_MAIL, &inbox) });
+                    if result.is_err() {
+                        let mut snoozed: Vec<String> = Vec::new();
+                        for mid in targets.iter().filter_map(|e| e.message_id.as_deref()) {
+                            snoozed.extend(s.uids_by_message_id(SNOOZED, mid).unwrap_or_default());
+                        }
+                        // Moving out of a label to All Mail just drops that label.
+                        if !snoozed.is_empty() {
+                            s.move_ids(SNOOZED, ALL_MAIL, &snoozed).ok();
                         }
                     }
-                    anyhow::Ok(())
+                    result
                 })
                 .await;
             this.update(cx, |this, cx| match result {
