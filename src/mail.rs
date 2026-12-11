@@ -650,6 +650,22 @@ impl Session {
         }
     }
 
+    /// When Gmail received each message (INTERNALDATE), as Unix seconds,
+    /// keyed by UID. Unlike the Date header, the sender can't set this.
+    pub fn received_at(&mut self, mailbox: &str, ids: &[String]) -> Result<std::collections::HashMap<String, i64>> {
+        self.retry_safe(|s| s.received_at_once(mailbox, ids))
+    }
+
+    fn received_at_once(&mut self, mailbox: &str, ids: &[String]) -> Result<std::collections::HashMap<String, i64>> {
+        let ids: Vec<&String> = ids.iter().filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())).collect();
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let set = ids.iter().map(|i| i.as_str()).collect::<Vec<_>>().join(",");
+        let bytes = self.raw(&[format!("EXAMINE {}", self.mbox(mailbox)), format!("UID FETCH {set} (UID INTERNALDATE)")])?;
+        Ok(parse_internaldates(&String::from_utf8_lossy(&bytes)))
+    }
+
     /// The newest UID at or past `lo` in `mailbox` whose Message-ID is `id`.
     fn landed_since(&mut self, mailbox: &str, id: &str, lo: u64) -> Result<Option<String>> {
         let id = id.trim().trim_start_matches('<').trim_end_matches('>');
@@ -1317,6 +1333,21 @@ pub fn imap_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// UID → INTERNALDATE (Unix seconds) from `* n FETCH (UID u INTERNALDATE
+/// "24-Nov-2026 21:13:00 +0000")` lines, in either order.
+fn parse_internaldates(text: &str) -> std::collections::HashMap<String, i64> {
+    let mut out = std::collections::HashMap::new();
+    for line in text.lines().filter(|l| l.starts_with("* ") && l.contains(" FETCH (")) {
+        let uid = line.split("UID ").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()).filter(|u| !u.is_empty());
+        let date = line.split("INTERNALDATE \"").nth(1).and_then(|r| r.split('"').next());
+        let ts = date.and_then(|d| chrono::DateTime::parse_from_str(d.trim(), "%d-%b-%Y %H:%M:%S %z").ok()).map(|d| d.timestamp());
+        if let (Some(uid), Some(ts)) = (uid, ts) {
+            out.insert(uid.to_string(), ts);
+        }
+    }
+    out
+}
+
 /// The tagged completion line for `tag` ("gm1 OK ..."), if received.
 fn completion_line(bytes: &[u8], tag: &str) -> Option<String> {
     let text = String::from_utf8_lossy(bytes);
@@ -1732,7 +1763,7 @@ mod quote_tests {
 
 #[cfg(test)]
 mod label_tests {
-    use super::{imap_literal, imap_quote, is_dropped, wire_chunks, is_interrupted, one_line, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
+    use super::{imap_literal, imap_quote, is_dropped, parse_internaldates, wire_chunks, is_interrupted, one_line, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
 
     #[test]
     fn commands_with_line_breaks_are_refused() {
@@ -1740,6 +1771,16 @@ mod label_tests {
         for label in ["x)\r\ngm9 UID MOVE 1:* [Gmail]/Trash", "a\nb", "a\0b"] {
             assert!(!one_line(&format!("UID STORE 1 -X-GM-LABELS ({})", imap_quote(label))));
         }
+    }
+
+    #[test]
+    fn reads_internaldates() {
+        let text = "* 1 FETCH (UID 812 INTERNALDATE \"24-Nov-2026 21:13:00 +0000\")\r\n\
+                    * 2 FETCH (INTERNALDATE \" 4-Nov-2026 16:13:00 -0500\" UID 813)\r\n\
+                    gm1 OK Success\r\n";
+        let got = parse_internaldates(text);
+        assert_eq!(got.get("812"), Some(&1795554780));
+        assert_eq!(got.get("813"), Some(&1793826780));
     }
 
     #[test]

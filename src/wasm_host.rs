@@ -91,6 +91,17 @@ struct State {
 }
 
 impl State {
+    /// The account's IMAP session for this batch, connecting if needed.
+    fn session_for(&self, account: &str) -> Result<crate::SharedSession, String> {
+        let mut sessions = self.arrival.sessions.locked();
+        if let Some(s) = sessions.get(account) {
+            return Ok(s.clone());
+        }
+        let s = std::sync::Arc::new(std::sync::Mutex::new(crate::mail::Session::connect(account).map_err(|e| format!("{e:#}"))?));
+        sessions.insert(account.to_string(), s.clone());
+        Ok(s)
+    }
+
     /// Count a host call; false once the call has made too many or run
     /// out of time, so a plugin can't keep Wax fetching mail for it.
     fn spend(&mut self) -> bool {
@@ -114,6 +125,9 @@ pub struct Arrival {
     pub batch_mids: Vec<String>,
     /// Messages read-message may fetch; when None, those in `batch`.
     pub readable: Option<std::collections::HashSet<(String, String)>>,
+    /// Gmail's arrival time of batch messages, by (mailbox, id), filled
+    /// on first ask with one fetch per mailbox (or by the caller).
+    pub received: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, String), i64>>>,
 }
 
 impl WasiView for State {
@@ -157,18 +171,8 @@ impl wax::plugin::host::Host for State {
         if let Some(hit) = self.arrival.contents.locked().get(&key) {
             return hit.clone();
         }
-        let session = {
-            let mut sessions = self.arrival.sessions.locked();
-            match sessions.get(&account) {
-                Some(s) => Ok(s.clone()),
-                None => crate::mail::Session::connect(&account).map(|s| {
-                    let s = std::sync::Arc::new(std::sync::Mutex::new(s));
-                    sessions.insert(account.clone(), s.clone());
-                    s
-                }),
-            }
-        };
-        let result = session.map_err(|e| format!("{e:#}")).and_then(|s| s.locked().content(&mailbox, &id).map_err(|e| format!("{e:#}"))).map(|c| MessageContent {
+        let result = self
+            .session_for(&account).map_err(|e| format!("{e:#}")).and_then(|s| s.locked().content(&mailbox, &id).map_err(|e| format!("{e:#}"))).map(|c| MessageContent {
             text: c.text.chars().take(200_000).collect(),
             links: c.links.into_iter().map(|(text, url)| Link { text, url }).collect(),
             headers: c.headers,
@@ -176,6 +180,27 @@ impl wax::plugin::host::Host for State {
         });
         self.arrival.contents.locked().insert(key, result.clone());
         result
+    }
+    fn received_at(&mut self, account: String, mailbox: String, id: String) -> Option<i64> {
+        if !self.spend() || !self.grants.contains(&Permission::ReadEnvelopes) || !account.eq_ignore_ascii_case(&self.arrival.account) {
+            return None;
+        }
+        let key = (mailbox.clone(), id.clone());
+        if let Some(ts) = self.arrival.received.locked().get(&key) {
+            return Some(*ts);
+        }
+        if !self.arrival.batch.contains(&key) {
+            return None;
+        }
+        // Ask once for the whole batch in this mailbox.
+        let ids: Vec<String> = self.arrival.batch.iter().filter(|(m, _)| *m == mailbox).map(|(_, i)| i.clone()).collect();
+        let session = self.session_for(&account).ok()?;
+        let found = session.locked().received_at(&mailbox, &ids).ok()?;
+        let mut cache = self.arrival.received.locked();
+        for (uid, ts) in found {
+            cache.insert((mailbox.clone(), uid), ts);
+        }
+        cache.get(&key).copied()
     }
     fn http_get(&mut self, _url: String) -> Result<String, String> {
         Err("not available yet".into())
@@ -923,6 +948,8 @@ mod tests {
             mine: vec![me.into()],
             batch: batch.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect(),
             batch_mids: batch.iter().filter_map(|e| e.message_id.clone()).collect(),
+            // When Gmail received each, so the test needn't ask Gmail.
+            received: std::sync::Arc::new(std::sync::Mutex::new(batch.iter().map(|e| ((e.mailbox.clone(), e.id.clone()), e.ts)).collect())),
             ..Default::default()
         };
         let held = |h: &mut Host, e: &crate::model::Envelope| {

@@ -6,6 +6,10 @@
 // and message-text. panel is called later; plugins return none for now.
 // http-get answers "not available yet".
 //
+// v0.6, later: received-at gives Gmail's own arrival time for a message,
+// which its sender can't set as they can the Date header. Added to host
+// without a version change, so plugins built before it still load; a
+// plugin that calls it needs a Wax that has it.
 // v0.6: check-draft looks over what you're writing (read-drafts), and the
 // marked-spam reason says you reported a message as spam or blocked its
 // sender; not-spam now also covers letting a sender back in.
@@ -298,6 +302,12 @@ interface host {
     /// you've written to, someone with a sender rule, or someone you have
     /// other mail from (not counting the Lobby, Spam, Trash or this batch).
     knows-sender: func(message: envelope) -> bool;
+
+    /// Needs `read-envelopes`. When Gmail received the message, as Unix
+    /// seconds: its INTERNALDATE, which the sender can't set (the envelope's
+    /// date is the sender's Date header). For the messages being handled
+    /// now; none for others, or if Gmail can't be reached.
+    received-at: func(account: string, mailbox: string, id: string) -> option<s64>;
 
     /// Seconds east of UTC on this Mac right now (for local times).
     utc-offset: func() -> s32;
