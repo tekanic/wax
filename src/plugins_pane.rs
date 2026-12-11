@@ -74,6 +74,7 @@ impl MailApp {
         if let Some(r) = self.plugin_rows.borrow_mut().iter_mut().find(|p| p.id == id) {
             r.enabled = on;
             r.running = on && r.broken.is_none() && r.loaded;
+            r.changed = false;
         }
         cx.notify();
         // The host may be busy with a run; apply the change once it's free.
@@ -84,6 +85,7 @@ impl MailApp {
                     let mut h = host.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(p) = h.plugins.iter_mut().find(|p| p.id == id) {
                         p.enabled = on;
+                        p.changed = false;
                         p.grants = grants;
                     }
                 })
@@ -114,10 +116,10 @@ impl MailApp {
             "Each plugin is a folder here holding plugin.wasm. Plugins run sandboxed: no files, no network, limited time and memory, and they only change mail in the ways you allow.",
             show,
         ));
-        let plugins: Vec<(String, String, String, bool, Option<String>, Vec<&'static str>, PathBuf, bool)> = self
+        let plugins: Vec<(String, String, String, bool, Option<String>, Vec<&'static str>, PathBuf, bool, bool)> = self
             .plugin_rows()
             .into_iter()
-            .map(|p| (p.id, p.name, p.version, p.enabled, p.broken, p.requested.into_iter().map(permission_about).collect(), p.dir, p.running && p.scans))
+            .map(|p| (p.id, p.name, p.version, p.enabled, p.broken, p.requested.into_iter().map(permission_about).collect(), p.dir, p.running && p.scans, p.changed))
             .collect();
         if plugins.is_empty() {
             list = list.child(div().pt_4().text_sm().text_color(pal().muted).child(if self.wasm.is_none() {
@@ -126,7 +128,7 @@ impl MailApp {
                 "No plugins yet. Put a plugin's folder in the plugins folder and it shows up here, switched off."
             }));
         }
-        for (id, name, version, enabled, broken, asks, dir, scans) in plugins {
+        for (id, name, version, enabled, broken, asks, dir, scans, changed) in plugins {
             let (on_id, off_id, scan_id) = (id.clone(), id.clone(), id.clone());
             let scanning = self.scan.as_ref().is_some_and(|s| s.plugin == id);
             let config = dir.join("config.toml");
@@ -155,6 +157,11 @@ impl MailApp {
             } else {
                 format!("Asks to: {}", asks.join("; "))
             }));
+            if changed && !enabled {
+                about = about.child(
+                    div().text_xs().text_color(pal().error).child("Switched off: its plugin.wasm changed since you switched it on. Switch it on again if you trust the new file."),
+                );
+            }
             if let Some(why) = broken {
                 about = about.child(div().text_xs().text_color(pal().error).child(format!("Not running: {why}")));
             }

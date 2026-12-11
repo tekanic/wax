@@ -263,6 +263,9 @@ pub struct Plugin {
     pub grants: Vec<Permission>,
     /// Why it isn't running (failed to load, or trapped this run).
     pub broken: Option<String>,
+    /// plugin.wasm isn't the file that was switched on, so it was
+    /// switched off until you look at it again.
+    pub changed: bool,
     component: Option<Component>,
     overruns: u32,
 }
@@ -278,6 +281,7 @@ pub struct PluginRow {
     pub requested: Vec<Permission>,
     pub dir: PathBuf,
     pub running: bool,
+    pub changed: bool,
     /// Its code loaded, so switching it on starts it.
     pub loaded: bool,
     pub scans: bool,
@@ -294,6 +298,7 @@ impl Plugin {
             requested: self.requested(),
             dir: self.dir.clone(),
             running: self.running(),
+            changed: self.changed,
             loaded: self.component.is_some(),
             scans: self.scans(),
         }
@@ -361,7 +366,7 @@ impl Host {
                 continue;
             }
             let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut plugin = Plugin { id, dir: dir.clone(), manifest: None, enabled: false, grants: Vec::new(), broken: None, component: None, overruns: 0 };
+            let mut plugin = Plugin { id, dir: dir.clone(), manifest: None, enabled: false, grants: Vec::new(), broken: None, changed: false, component: None, overruns: 0 };
             match Component::from_file(&self.engine, dir.join("plugin.wasm")) {
                 Ok(c) => plugin.component = Some(c),
                 Err(e) => plugin.broken = Some(format!("could not load: {e:#}")),
@@ -372,9 +377,10 @@ impl Host {
                     Err(e) => plugin.broken = Some(format!("{e:#}")),
                 }
             }
-            let (enabled, grants) = read_grants(&dir, &plugin.requested());
+            let (enabled, grants, changed) = read_grants(&dir, &plugin.requested());
             plugin.enabled = enabled;
             plugin.grants = grants;
+            plugin.changed = changed;
             found.push(plugin);
         }
         found.sort_by(|a, b| a.id.cmp(&b.id));
@@ -615,18 +621,41 @@ fn allowed(a: &Action, grants: &[Permission]) -> bool {
 
 /// grants.toml: `enabled = true` and `permissions = "read-envelopes modify-mail"`.
 /// Missing → written switched off, listing what the plugin asks for.
-fn read_grants(dir: &Path, requested: &[Permission]) -> (bool, Vec<Permission>) {
+/// SHA-256 of a plugin's plugin.wasm, as hex.
+fn wasm_hash(dir: &Path) -> Option<String> {
+    use sha2::Digest;
+    let bytes = std::fs::read(dir.join("plugin.wasm")).ok()?;
+    Some(sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether the plugin is on, what it may do, and whether its plugin.wasm
+/// changed since then. Grants hold for the file they were given to: a
+/// plugin.wasm replaced by anything but scripts/build-plugins.sh comes
+/// back switched off, with nothing granted.
+fn read_grants(dir: &Path, requested: &[Permission]) -> (bool, Vec<Permission>, bool) {
     let path = dir.join("grants.toml");
     let Ok(text) = std::fs::read_to_string(&path) else {
         write_grants(dir, false, &[], requested).ok();
-        return (false, Vec::new());
+        return (false, Vec::new(), false);
     };
     let m = crate::files::parse(&text);
     let enabled = m.get("enabled").is_some_and(|v| v == "true");
     let named: Vec<String> = m.get("permissions").map(|v| v.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
     // Only what the plugin asked for can be granted.
-    let grants = requested.iter().copied().filter(|p| named.iter().any(|n| n == permission_name(*p))).collect();
-    (enabled, grants)
+    let grants: Vec<Permission> = requested.iter().copied().filter(|p| named.iter().any(|n| n == permission_name(*p))).collect();
+    let now = wasm_hash(dir);
+    match m.get("plugin") {
+        Some(was) if Some(was) != now.as_ref() => {
+            write_grants(dir, false, &[], requested).ok();
+            (false, Vec::new(), enabled || !grants.is_empty())
+        }
+        Some(_) => (enabled, grants, false),
+        // Written before grants named the file: pin the file there now.
+        None => {
+            write_grants(dir, enabled, &grants, requested).ok();
+            (enabled, grants, false)
+        }
+    }
 }
 
 pub fn write_grants(dir: &Path, enabled: bool, grants: &[Permission], requested: &[Permission]) -> Result<()> {
@@ -634,10 +663,13 @@ pub fn write_grants(dir: &Path, enabled: bool, grants: &[Permission], requested:
     let text = format!(
         "# What this plugin may do. Settings → Plugins changes it too.\n\
          # It asks for: {}\n\
+         # plugin is plugin.wasm's SHA-256: replace the file and it's switched off.\n\
          enabled = {enabled}\n\
-         permissions = {}\n",
+         permissions = {}\n\
+         plugin = {}\n",
         if requested.is_empty() { "nothing".to_string() } else { names(requested) },
-        crate::files::quote(&names(grants))
+        crate::files::quote(&names(grants)),
+        crate::files::quote(&wasm_hash(dir).unwrap_or_default())
     );
     std::fs::write(dir.join("grants.toml"), text)?;
     Ok(())
@@ -694,6 +726,28 @@ mod tests {
         assert!(allowed(&Action::Notify("hi".into()), &[]));
         assert!(!allowed(&Action::Archive, &[Permission::ReadEnvelopes]));
         assert!(allowed(&Action::Archive, &[Permission::ModifyMail]));
+    }
+
+    #[test]
+    fn a_replaced_plugin_is_switched_off() {
+        let root = std::env::temp_dir().join(format!("wax-plugins-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let Some(()) = install(&root, "filter-rules", "wax_filter_rules.wasm", Some(&[Permission::ReadEnvelopes]), "") else { return };
+        let mut host = Host::new().unwrap();
+        host.load_from(&root);
+        assert!(host.plugins[0].running());
+        // Rebuilt by hand or swapped for another file: same folder, new bytes.
+        let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/sweep/target/wasm32-wasip2/release/wax_sweep.wasm");
+        if !other.exists() {
+            return;
+        }
+        std::fs::copy(&other, root.join("filter-rules/plugin.wasm")).unwrap();
+        host.load_from(&root);
+        assert!(!host.plugins[0].enabled && host.plugins[0].grants.is_empty() && host.plugins[0].changed);
+        // It stays off on the next start, without the note.
+        host.load_from(&root);
+        assert!(!host.plugins[0].enabled && !host.plugins[0].changed);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
