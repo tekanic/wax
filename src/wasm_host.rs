@@ -35,6 +35,9 @@ const FUEL: u64 = 500_000_000;
 const MAX_OVERRUNS: u32 = 5;
 /// Memory one instance may grow to.
 const MEMORY: usize = 64 << 20;
+const TABLE_ELEMENTS: usize = 100_000;
+const HOST_CALLS: u32 = 20_000;
+const STORAGE_BYTES: usize = 1 << 20;
 
 pub fn plugins_dir() -> PathBuf {
     crate::files::config_dir().join("plugins")
@@ -75,6 +78,14 @@ struct State {
     /// The mail cache, for `senders` and `knows-sender`.
     store: Option<crate::SharedStore>,
     arrival: Arrival,
+    host_calls: u32,
+}
+
+impl State {
+    fn spend(&mut self) -> bool {
+        self.host_calls += 1;
+        self.host_calls <= HOST_CALLS
+    }
 }
 
 type Cache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, String, String), Result<MessageContent, String>>>>;
@@ -115,6 +126,9 @@ impl wax::plugin::host::Host for State {
         self.read_message(account, mailbox, id).map(|c| c.text)
     }
     fn read_message(&mut self, account: String, mailbox: String, id: String) -> Result<MessageContent, String> {
+        if !self.spend() {
+            return Err("too many host calls in one run".into());
+        }
         if !self.grants.contains(&Permission::ReadBodies) {
             return Err("needs read-bodies".into());
         }
@@ -156,6 +170,9 @@ impl wax::plugin::host::Host for State {
         Err("not available yet".into())
     }
     fn senders(&mut self, account: String, limit: u32) -> Result<Vec<Sender>, String> {
+        if !self.spend() {
+            return Err("too many host calls in one run".into());
+        }
         if !self.grants.contains(&Permission::ReadEnvelopes) {
             return Err("needs read-envelopes".into());
         }
@@ -175,6 +192,9 @@ impl wax::plugin::host::Host for State {
             .collect())
     }
     fn knows_sender(&mut self, message: Envelope) -> bool {
+        if !self.spend() {
+            return false;
+        }
         if !self.grants.contains(&Permission::ReadEnvelopes) {
             return false;
         }
@@ -199,20 +219,24 @@ impl wax::plugin::host::Host for State {
         chrono::Local::now().offset().local_minus_utc()
     }
     fn storage_get(&mut self, key: String) -> Option<String> {
-        if !self.grants.contains(&Permission::Storage) {
+        if !self.grants.contains(&Permission::Storage) || !self.spend() {
             return None;
         }
         let map = crate::files::parse(&std::fs::read_to_string(self.dir.join("storage.toml")).unwrap_or_default());
         map.get(&key).cloned()
     }
     fn storage_set(&mut self, key: String, value: String) {
-        if !self.grants.contains(&Permission::Storage) || key.contains(['\n', '=', '"']) {
+        if !self.grants.contains(&Permission::Storage) || key.contains(['\n', '=', '"']) || !self.spend() {
             return;
         }
         let path = self.dir.join("storage.toml");
         let mut map = crate::files::parse(&std::fs::read_to_string(&path).unwrap_or_default());
         map.insert(key, value);
         let text: String = map.iter().map(|(k, v)| format!("{k} = {}\n", crate::files::quote(v))).collect();
+        if text.len() > STORAGE_BYTES {
+            self.logs.push(format!("storage is full ({} KB at most); not saved", STORAGE_BYTES >> 10));
+            return;
+        }
         std::fs::write(path, text).ok();
     }
 }
@@ -311,12 +335,19 @@ impl Host {
         let state = State {
             wasi: WasiCtx::builder().build(),
             table: ResourceTable::new(),
-            limits: StoreLimitsBuilder::new().memory_size(MEMORY).instances(16).build(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MEMORY)
+                .memories(4)
+                .tables(16)
+                .table_elements(TABLE_ELEMENTS)
+                .instances(16)
+                .build(),
             dir: plugin.dir.clone(),
             grants: plugin.grants.clone(),
             logs: Vec::new(),
             store: self.store.clone(),
             arrival: self.arrival.clone(),
+            host_calls: 0,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
