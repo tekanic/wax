@@ -1368,6 +1368,7 @@ impl MailApp {
         }
         let (acct, session) = self.draft_session(&draft, acct);
         let Some(session) = session else {
+            self.save_snapshot_for(&draft, cx);
             self.status = "Offline: the draft stays on this Mac until you reconnect".into();
             return;
         };
@@ -1379,6 +1380,9 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some(store) = &store {
+                        store.lock().unwrap().save_snapshot(Some(&draft))?;
+                    }
                     let (raw, _) = compose::build_message(&draft, &*acct, false, None)?;
                     let mut session = session.lock().unwrap();
                     session.save_draft(raw)?;
