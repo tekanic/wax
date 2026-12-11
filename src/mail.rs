@@ -5,7 +5,7 @@
 //! the older app password kept in the Keychain (service "gpui-mail").
 
 use crate::model::Envelope;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use io_email::client::EmailClientStd;
 use pimalaya_stream::tls::Tls;
 use std::process::Command;
@@ -475,6 +475,9 @@ impl Session {
 
     fn raw_once(&mut self, commands: &[String]) -> Result<Vec<u8>> {
         use std::io::{Read, Write};
+        if let Some(bad) = commands.iter().find(|c| !one_line(c)) {
+            bail!("refused an IMAP command with a line break in it: {}", bad.escape_debug());
+        }
         let imap = self.client.imap.as_mut().ok_or_else(|| anyhow!("not connected"))?;
         let stream = &mut imap.inner.stream;
         let mut wire = Vec::new();
@@ -1169,6 +1172,10 @@ fn ensure_trash_or_spam(mailbox: &str) -> Result<()> {
     }
 }
 
+fn one_line(command: &str) -> bool {
+    !command.contains(['\r', '\n', '\0'])
+}
+
 pub fn imap_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -1521,7 +1528,15 @@ mod quote_tests {
 
 #[cfg(test)]
 mod label_tests {
-    use super::{is_dropped, is_interrupted, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
+    use super::{imap_quote, is_dropped, is_interrupted, one_line, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
+
+    #[test]
+    fn commands_with_line_breaks_are_refused() {
+        assert!(one_line(&format!("UID STORE 1 -X-GM-LABELS ({})", imap_quote("Receipts \"2026\""))));
+        for label in ["x)\r\ngm9 UID MOVE 1:* [Gmail]/Trash", "a\nb", "a\0b"] {
+            assert!(!one_line(&format!("UID STORE 1 -X-GM-LABELS ({})", imap_quote(label))));
+        }
+    }
 
     #[test]
     fn sender_match_is_the_exact_address() {
