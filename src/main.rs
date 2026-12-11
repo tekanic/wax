@@ -1449,6 +1449,7 @@ impl MailApp {
         self.status = "Saving draft…".into();
         self.status_is_error = false;
         cx.notify();
+        let saved_with = session.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let replaced = old.clone();
             let result = cx
@@ -1467,10 +1468,21 @@ impl MailApp {
                 this.saving_draft = false;
                 match result {
                     Ok(uid) => {
-                        if let Some(c) = &mut this.composer {
-                            if c.server_draft == old {
+                        match &mut this.composer {
+                            Some(c) if c.server_draft == old => {
                                 c.server_draft = (!uid.is_empty()).then(|| (mail::DRAFTS.to_string(), uid));
                             }
+                            // The message was closed, sent or discarded (or
+                            // another one opened) while this copy was being
+                            // saved. Whatever ended it has already dealt with
+                            // the draft, and nothing points at this copy, so
+                            // it would stay in Drafts as a duplicate.
+                            _ if !uid.is_empty() => {
+                                cx.background_executor()
+                                    .spawn(async move { saved_with.lock().unwrap().delete_message(mail::DRAFTS, &uid).ok() })
+                                    .detach();
+                            }
+                            _ => {}
                         }
                         this.save_snapshot_now(cx);
                         this.status = format!("Draft saved to Gmail at {}", chrono::Local::now().format("%-I:%M %p")).into();
@@ -1729,7 +1741,8 @@ impl MailApp {
         let draft = pending.draft;
         // Sent through the account it was written in.
         let acct: Arc<str> = if draft.account.is_empty() { acct } else { draft.account.as_str().into() };
-        let session = if acct == self.account { self.session.clone() } else { None };
+        let here = acct == self.account;
+        let session = if here { self.session.clone() } else { None };
         let draft = self.with_sender(draft, &acct);
         self.after_send = Some(AfterSend::Sending);
         self.focus.focus(window, cx);
@@ -1746,8 +1759,17 @@ impl MailApp {
                     let (raw, _) = compose::build_message(&d, &*acct, true, sig.as_ref())?;
                     mail::send_raw(&*acct, raw, &compose::envelope_recipients(&d)?)?;
                     // Sent: the Gmail draft it came from and the autosave go.
-                    if let (Some((mb, id)), Some(session)) = (&d.server_draft, session) {
-                        session.lock().unwrap().delete_message(mb, id).ok();
+                    // A draft from another account is deleted there, on a
+                    // connection of its own.
+                    if let Some((mb, id)) = &d.server_draft {
+                        let session = match session {
+                            Some(s) => Some(s),
+                            None if !here => Session::connect(&acct).ok().map(|s| Arc::new(Mutex::new(s))),
+                            None => None,
+                        };
+                        if let Some(session) = session {
+                            session.lock().unwrap().delete_message(mb, id).ok();
+                        }
                     }
                     if let Some(store) = store {
                         store.lock().unwrap().save_snapshot(None).ok();
