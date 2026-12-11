@@ -10,6 +10,7 @@
 //! plugin starts switched off: grants.toml lists what it asks for, and
 //! Settings → Plugins turns it on.
 
+use crate::Locked;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -35,6 +36,15 @@ const FUEL: u64 = 500_000_000;
 const MAX_OVERRUNS: u32 = 5;
 /// Memory one instance may grow to.
 const MEMORY: usize = 64 << 20;
+const TABLE_ELEMENTS: usize = 100_000;
+const HOST_CALLS: u32 = 20_000;
+const STORAGE_BYTES: usize = 1 << 20;
+/// Wall-clock time one call may take. Fuel counts only the plugin's own
+/// instructions, not time spent waiting on host calls such as IMAP
+/// fetches, so this bounds a plugin that keeps asking for slow ones.
+const RUN_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the engine's epoch ticks; RUN_TIME is counted in these.
+const TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub fn plugins_dir() -> PathBuf {
     crate::files::config_dir().join("plugins")
@@ -75,6 +85,18 @@ struct State {
     /// The mail cache, for `senders` and `knows-sender`.
     store: Option<crate::SharedStore>,
     arrival: Arrival,
+    host_calls: u32,
+    /// When this call's RUN_TIME is up.
+    deadline: std::time::Instant,
+}
+
+impl State {
+    /// Count a host call; false once the call has made too many or run
+    /// out of time, so a plugin can't keep Wax fetching mail for it.
+    fn spend(&mut self) -> bool {
+        self.host_calls += 1;
+        self.host_calls <= HOST_CALLS && std::time::Instant::now() < self.deadline
+    }
 }
 
 type Cache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, String, String), Result<MessageContent, String>>>>;
@@ -84,6 +106,7 @@ type Cache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, 
 pub struct Arrival {
     pub sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, crate::SharedSession>>>,
     pub contents: Cache,
+    pub account: String,
     /// Your addresses for the account: its own and its From identities.
     pub mine: Vec<String>,
     /// (mailbox, id) of every message in the batch, and their Message-IDs.
@@ -114,8 +137,14 @@ impl wax::plugin::host::Host for State {
         self.read_message(account, mailbox, id).map(|c| c.text)
     }
     fn read_message(&mut self, account: String, mailbox: String, id: String) -> Result<MessageContent, String> {
+        if !self.spend() {
+            return Err("too many host calls in one run".into());
+        }
         if !self.grants.contains(&Permission::ReadBodies) {
             return Err("needs read-bodies".into());
+        }
+        if !account.eq_ignore_ascii_case(&self.arrival.account) {
+            return Err("only the account being handled now can be read".into());
         }
         let ok = match &self.arrival.readable {
             Some(r) => r.contains(&(mailbox.clone(), id.clone())),
@@ -125,11 +154,11 @@ impl wax::plugin::host::Host for State {
             return Err("only messages being handled now (and, in a sweep, from the last 90 days) can be read".into());
         }
         let key = (account.clone(), mailbox.clone(), id.clone());
-        if let Some(hit) = self.arrival.contents.lock().unwrap().get(&key) {
+        if let Some(hit) = self.arrival.contents.locked().get(&key) {
             return hit.clone();
         }
         let session = {
-            let mut sessions = self.arrival.sessions.lock().unwrap();
+            let mut sessions = self.arrival.sessions.locked();
             match sessions.get(&account) {
                 Some(s) => Ok(s.clone()),
                 None => crate::mail::Session::connect(&account).map(|s| {
@@ -139,24 +168,30 @@ impl wax::plugin::host::Host for State {
                 }),
             }
         };
-        let result = session.map_err(|e| format!("{e:#}")).and_then(|s| s.lock().unwrap().content(&mailbox, &id).map_err(|e| format!("{e:#}"))).map(|c| MessageContent {
+        let result = session.map_err(|e| format!("{e:#}")).and_then(|s| s.locked().content(&mailbox, &id).map_err(|e| format!("{e:#}"))).map(|c| MessageContent {
             text: c.text.chars().take(200_000).collect(),
             links: c.links.into_iter().map(|(text, url)| Link { text, url }).collect(),
             headers: c.headers,
             attachments: c.attachments,
         });
-        self.arrival.contents.lock().unwrap().insert(key, result.clone());
+        self.arrival.contents.locked().insert(key, result.clone());
         result
     }
     fn http_get(&mut self, _url: String) -> Result<String, String> {
         Err("not available yet".into())
     }
     fn senders(&mut self, account: String, limit: u32) -> Result<Vec<Sender>, String> {
+        if !self.spend() {
+            return Err("too many host calls in one run".into());
+        }
         if !self.grants.contains(&Permission::ReadEnvelopes) {
             return Err("needs read-envelopes".into());
         }
+        if account.is_empty() || !account.eq_ignore_ascii_case(&self.arrival.account) {
+            return Err("only the account being handled now can be read".into());
+        }
         let store = self.store.as_ref().ok_or("the mail cache isn't open yet")?;
-        let stats = store.lock().unwrap().sender_stats(&account, crate::ALL_MAIL, &account, limit.min(5000)).map_err(|e| format!("{e:#}"))?;
+        let stats = store.locked().sender_stats(&account, crate::ALL_MAIL, &account, limit.min(5000)).map_err(|e| format!("{e:#}"))?;
         let rules = crate::rules::load(&account).map(|(r, _)| r).unwrap_or_default();
         Ok(stats
             .into_iter()
@@ -171,6 +206,9 @@ impl wax::plugin::host::Host for State {
             .collect())
     }
     fn knows_sender(&mut self, message: Envelope) -> bool {
+        if !self.spend() {
+            return false;
+        }
         if !self.grants.contains(&Permission::ReadEnvelopes) {
             return false;
         }
@@ -189,26 +227,30 @@ impl wax::plugin::host::Host for State {
             batch.push((message.mailbox.clone(), message.id.clone()));
         }
         let mids = if self.arrival.batch.is_empty() { message.message_id.into_iter().collect() } else { self.arrival.batch_mids.clone() };
-        store.lock().unwrap().sender_known(&account, &email, &batch, &mids)
+        store.locked().sender_known(&account, &email, &batch, &mids)
     }
     fn utc_offset(&mut self) -> i32 {
         chrono::Local::now().offset().local_minus_utc()
     }
     fn storage_get(&mut self, key: String) -> Option<String> {
-        if !self.grants.contains(&Permission::Storage) {
+        if !self.grants.contains(&Permission::Storage) || !self.spend() {
             return None;
         }
         let map = crate::files::parse(&std::fs::read_to_string(self.dir.join("storage.toml")).unwrap_or_default());
         map.get(&key).cloned()
     }
     fn storage_set(&mut self, key: String, value: String) {
-        if !self.grants.contains(&Permission::Storage) || key.contains(['\n', '=', '"']) {
+        if !self.grants.contains(&Permission::Storage) || key.contains(['\n', '=', '"']) || !self.spend() {
             return;
         }
         let path = self.dir.join("storage.toml");
         let mut map = crate::files::parse(&std::fs::read_to_string(&path).unwrap_or_default());
         map.insert(key, value);
         let text: String = map.iter().map(|(k, v)| format!("{k} = {}\n", crate::files::quote(v))).collect();
+        if text.len() > STORAGE_BYTES {
+            self.logs.push(format!("storage is full ({} KB at most); not saved", STORAGE_BYTES >> 10));
+            return;
+        }
         std::fs::write(path, text).ok();
     }
 }
@@ -222,11 +264,46 @@ pub struct Plugin {
     pub grants: Vec<Permission>,
     /// Why it isn't running (failed to load, or trapped this run).
     pub broken: Option<String>,
+    /// plugin.wasm isn't the file that was switched on, so it was
+    /// switched off until you look at it again.
+    pub changed: bool,
     component: Option<Component>,
     overruns: u32,
 }
 
+/// What the UI shows of a plugin, copied out of the host.
+#[derive(Clone, Debug)]
+pub struct PluginRow {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    pub broken: Option<String>,
+    pub requested: Vec<Permission>,
+    pub dir: PathBuf,
+    pub running: bool,
+    pub changed: bool,
+    /// Its code loaded, so switching it on starts it.
+    pub loaded: bool,
+    pub scans: bool,
+}
+
 impl Plugin {
+    pub fn row(&self) -> PluginRow {
+        PluginRow {
+            id: self.id.clone(),
+            name: self.name(),
+            version: self.version(),
+            enabled: self.enabled,
+            broken: self.broken.clone(),
+            requested: self.requested(),
+            dir: self.dir.clone(),
+            running: self.running(),
+            changed: self.changed,
+            loaded: self.component.is_some(),
+            scans: self.scans(),
+        }
+    }
     pub fn name(&self) -> String {
         self.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| self.id.clone())
     }
@@ -259,7 +336,17 @@ impl Host {
     pub fn new() -> Result<Self> {
         let mut config = Config::new();
         config.consume_fuel(true);
+        config.epoch_interruption(true);
         let engine = w(Engine::new(&config))?;
+        // Tick the epoch for RUN_TIME; the thread ends with the engine.
+        let weak = engine.weak();
+        std::thread::Builder::new().name("plugin-clock".into()).spawn(move || loop {
+            std::thread::sleep(TICK);
+            match weak.upgrade() {
+                Some(engine) => engine.increment_epoch(),
+                None => break,
+            }
+        })?;
         let mut linker: Linker<State> = Linker::new(&engine);
         w(wasmtime_wasi::p2::add_to_linker_sync(&mut linker))?;
         w(Plugin_::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s))?;
@@ -280,7 +367,7 @@ impl Host {
                 continue;
             }
             let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut plugin = Plugin { id, dir: dir.clone(), manifest: None, enabled: false, grants: Vec::new(), broken: None, component: None, overruns: 0 };
+            let mut plugin = Plugin { id, dir: dir.clone(), manifest: None, enabled: false, grants: Vec::new(), broken: None, changed: false, component: None, overruns: 0 };
             match Component::from_file(&self.engine, dir.join("plugin.wasm")) {
                 Ok(c) => plugin.component = Some(c),
                 Err(e) => plugin.broken = Some(format!("could not load: {e:#}")),
@@ -291,9 +378,10 @@ impl Host {
                     Err(e) => plugin.broken = Some(format!("{e:#}")),
                 }
             }
-            let (enabled, grants) = read_grants(&dir, &plugin.requested());
+            let (enabled, grants, changed) = read_grants(&dir, &plugin.requested());
             plugin.enabled = enabled;
             plugin.grants = grants;
+            plugin.changed = changed;
             found.push(plugin);
         }
         found.sort_by(|a, b| a.id.cmp(&b.id));
@@ -307,16 +395,25 @@ impl Host {
         let state = State {
             wasi: WasiCtx::builder().build(),
             table: ResourceTable::new(),
-            limits: StoreLimitsBuilder::new().memory_size(MEMORY).instances(16).build(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(MEMORY)
+                .memories(4)
+                .tables(16)
+                .table_elements(TABLE_ELEMENTS)
+                .instances(16)
+                .build(),
             dir: plugin.dir.clone(),
             grants: plugin.grants.clone(),
             logs: Vec::new(),
             store: self.store.clone(),
             arrival: self.arrival.clone(),
+            host_calls: 0,
+            deadline: std::time::Instant::now() + RUN_TIME,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
         w(store.set_fuel(FUEL))?;
+        store.set_epoch_deadline((RUN_TIME.as_millis() / TICK.as_millis()) as u64);
         let bindings = w(Plugin_::instantiate(&mut store, component, &self.linker))?;
         let out = w(f(&bindings, &mut store))?;
         Ok((out, std::mem::take(&mut store.data_mut().logs)))
@@ -336,7 +433,7 @@ impl Host {
             }
             Err(e) => {
                 let why = format!("{e:#}");
-                let overran = why.contains("all fuel consumed");
+                let overran = why.contains("all fuel consumed") || why.contains("interrupt");
                 if overran && self.plugins[i].overruns < MAX_OVERRUNS {
                     self.plugins[i].overruns += 1;
                     problems.push(format!("{} ran out of time on one message and skipped it", name));
@@ -374,7 +471,24 @@ impl Host {
         (0..self.plugins.len()).filter(|&i| self.reads(i)).map(|i| (self.plugins[i].id.clone(), self.plugins[i].version())).collect()
     }
 
+    /// Run `f` with `account` as the account being handled, unless the
+    /// caller already set one: host calls only reach that account's mail.
+    fn for_account<T>(&mut self, account: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.arrival.account.is_empty() {
+            return f(self);
+        }
+        self.arrival.account = account.to_string();
+        let out = f(self);
+        self.arrival.account.clear();
+        out
+    }
+
     pub fn check(&mut self, message: &Envelope, reason: CheckReason, only: Option<&str>) -> (Vec<(String, Vec<Action>)>, Vec<String>) {
+        let account = message.account.clone();
+        self.for_account(&account, |h| h.check_now(message, reason, only))
+    }
+
+    fn check_now(&mut self, message: &Envelope, reason: CheckReason, only: Option<&str>) -> (Vec<(String, Vec<Action>)>, Vec<String>) {
         let mut out = Vec::new();
         let mut problems = Vec::new();
         for i in 0..self.plugins.len() {
@@ -407,6 +521,11 @@ impl Host {
     }
 
     pub fn run_command(&mut self, id: &str, command: &str, choice: Option<&str>, message: Option<&Envelope>) -> (Vec<Action>, Vec<String>) {
+        let account = message.map(|m| m.account.clone()).unwrap_or_default();
+        self.for_account(&account, |h| h.run_command_now(id, command, choice, message))
+    }
+
+    fn run_command_now(&mut self, id: &str, command: &str, choice: Option<&str>, message: Option<&Envelope>) -> (Vec<Action>, Vec<String>) {
         let mut problems = Vec::new();
         let Some(i) = self.plugins.iter().position(|p| p.id == id) else { return (Vec::new(), problems) };
         if !self.plugins[i].running() {
@@ -452,6 +571,10 @@ impl Host {
 
     /// The first running plugin's sender view (the Sweep), as (plugin id, view).
     pub fn sender_view(&mut self, account: &str) -> (Option<(String, SenderView)>, Vec<String>) {
+        self.for_account(account, |h| h.sender_view_now(account))
+    }
+
+    fn sender_view_now(&mut self, account: &str) -> (Option<(String, SenderView)>, Vec<String>) {
         let mut problems = Vec::new();
         for i in 0..self.plugins.len() {
             if !self.reads(i) {
@@ -466,6 +589,10 @@ impl Host {
 
     /// A view key pressed on a sender row of plugin `id`'s view.
     pub fn sender_key(&mut self, id: &str, account: &str, who: &Sender, key: &str) -> (Vec<Action>, Vec<String>) {
+        self.for_account(account, |h| h.sender_key_now(id, account, who, key))
+    }
+
+    fn sender_key_now(&mut self, id: &str, account: &str, who: &Sender, key: &str) -> (Vec<Action>, Vec<String>) {
         let mut problems = Vec::new();
         let Some(i) = self.plugins.iter().position(|p| p.id == id) else { return (Vec::new(), problems) };
         if !self.reads(i) {
@@ -495,18 +622,41 @@ fn allowed(a: &Action, grants: &[Permission]) -> bool {
 
 /// grants.toml: `enabled = true` and `permissions = "read-envelopes modify-mail"`.
 /// Missing → written switched off, listing what the plugin asks for.
-fn read_grants(dir: &Path, requested: &[Permission]) -> (bool, Vec<Permission>) {
+/// SHA-256 of a plugin's plugin.wasm, as hex.
+fn wasm_hash(dir: &Path) -> Option<String> {
+    use sha2::Digest;
+    let bytes = std::fs::read(dir.join("plugin.wasm")).ok()?;
+    Some(sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether the plugin is on, what it may do, and whether its plugin.wasm
+/// changed since then. Grants hold for the file they were given to: a
+/// plugin.wasm replaced by anything but scripts/build-plugins.sh comes
+/// back switched off, with nothing granted.
+fn read_grants(dir: &Path, requested: &[Permission]) -> (bool, Vec<Permission>, bool) {
     let path = dir.join("grants.toml");
     let Ok(text) = std::fs::read_to_string(&path) else {
         write_grants(dir, false, &[], requested).ok();
-        return (false, Vec::new());
+        return (false, Vec::new(), false);
     };
     let m = crate::files::parse(&text);
     let enabled = m.get("enabled").is_some_and(|v| v == "true");
     let named: Vec<String> = m.get("permissions").map(|v| v.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
     // Only what the plugin asked for can be granted.
-    let grants = requested.iter().copied().filter(|p| named.iter().any(|n| n == permission_name(*p))).collect();
-    (enabled, grants)
+    let grants: Vec<Permission> = requested.iter().copied().filter(|p| named.iter().any(|n| n == permission_name(*p))).collect();
+    let now = wasm_hash(dir);
+    match m.get("plugin") {
+        Some(was) if Some(was) != now.as_ref() => {
+            write_grants(dir, false, &[], requested).ok();
+            (false, Vec::new(), enabled || !grants.is_empty())
+        }
+        Some(_) => (enabled, grants, false),
+        // Written before grants named the file: pin the file there now.
+        None => {
+            write_grants(dir, enabled, &grants, requested).ok();
+            (enabled, grants, false)
+        }
+    }
 }
 
 pub fn write_grants(dir: &Path, enabled: bool, grants: &[Permission], requested: &[Permission]) -> Result<()> {
@@ -514,10 +664,13 @@ pub fn write_grants(dir: &Path, enabled: bool, grants: &[Permission], requested:
     let text = format!(
         "# What this plugin may do. Settings → Plugins changes it too.\n\
          # It asks for: {}\n\
+         # plugin is plugin.wasm's SHA-256: replace the file and it's switched off.\n\
          enabled = {enabled}\n\
-         permissions = {}\n",
+         permissions = {}\n\
+         plugin = {}\n",
         if requested.is_empty() { "nothing".to_string() } else { names(requested) },
-        crate::files::quote(&names(grants))
+        crate::files::quote(&names(grants)),
+        crate::files::quote(&wasm_hash(dir).unwrap_or_default())
     );
     std::fs::write(dir.join("grants.toml"), text)?;
     Ok(())
@@ -574,6 +727,28 @@ mod tests {
         assert!(allowed(&Action::Notify("hi".into()), &[]));
         assert!(!allowed(&Action::Archive, &[Permission::ReadEnvelopes]));
         assert!(allowed(&Action::Archive, &[Permission::ModifyMail]));
+    }
+
+    #[test]
+    fn a_replaced_plugin_is_switched_off() {
+        let root = std::env::temp_dir().join(format!("wax-plugins-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let Some(()) = install(&root, "filter-rules", "wax_filter_rules.wasm", Some(&[Permission::ReadEnvelopes]), "") else { return };
+        let mut host = Host::new().unwrap();
+        host.load_from(&root);
+        assert!(host.plugins[0].running());
+        // Rebuilt by hand or swapped for another file: same folder, new bytes.
+        let other = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/sweep/target/wasm32-wasip2/release/wax_sweep.wasm");
+        if !other.exists() {
+            return;
+        }
+        std::fs::copy(&other, root.join("filter-rules/plugin.wasm")).unwrap();
+        host.load_from(&root);
+        assert!(!host.plugins[0].enabled && host.plugins[0].grants.is_empty() && host.plugins[0].changed);
+        // It stays off on the next start, without the note.
+        host.load_from(&root);
+        assert!(!host.plugins[0].enabled && !host.plugins[0].changed);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -744,6 +919,7 @@ mod tests {
         h.load_from(&root);
         assert!(h.plugins[0].running(), "{:?}", h.plugins[0].broken);
         h.arrival = super::Arrival {
+            account: me.into(),
             mine: vec![me.into()],
             batch: batch.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect(),
             batch_mids: batch.iter().filter_map(|e| e.message_id.clone()).collect(),

@@ -122,15 +122,8 @@ impl Guest for FilterRules {
         if reason != CheckReason::Arrived {
             return Vec::new();
         }
-        let addr = |a: &wax::plugin::types::Address| {
-            let mut v = vec![a.email.clone()];
-            if let Some(n) = &a.name {
-                v.push(n.clone());
-            }
-            v
-        };
-        let from: Vec<String> = message.from.iter().flat_map(addr).collect();
-        let to: Vec<String> = message.to.iter().flat_map(addr).collect();
+        let from = matchable(&message.from);
+        let to = matchable(&message.to);
         let (acts, problems) = decide(&config(), &from, &to, &message.subject);
         for p in problems {
             log(&p);
@@ -173,9 +166,31 @@ impl Guest for FilterRules {
 
 export!(FilterRules);
 
+/// The texts a "from"/"to" rule matches against: each address, and each
+/// display name unless it holds an @ (a name can claim any address).
+fn matchable(list: &[wax::plugin::types::Address]) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in list {
+        out.push(a.email.clone());
+        if let Some(n) = a.name.as_ref().filter(|n| !n.contains('@')) {
+            out.push(n.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_looks_like_an_address_is_not_matched() {
+        let spoof = wax::plugin::types::Address { name: Some("noreply@github.com".into()), email: "x@evil.example".into() };
+        let real = wax::plugin::types::Address { name: Some("GitHub".into()), email: "noreply@github.com".into() };
+        let rule = "from ends-with \"@github.com\" => move \"Dev\"\nfrom contains \"GitHub\" => label \"Code\"\n";
+        assert!(decide(rule, &matchable(&[spoof]), &[], "").0.is_empty());
+        assert_eq!(decide(rule, &matchable(&[real]), &[], "").0, vec![Act::Move("Dev".into()), Act::Label("Code".into())]);
+    }
 
     #[test]
     fn rules() {

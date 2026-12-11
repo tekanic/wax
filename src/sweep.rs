@@ -29,43 +29,43 @@ pub fn apply_sender(session: &SharedSession, store: &SharedStore, acct: &str, em
         return Ok(0);
     }
     // Locks are taken per step so the UI never waits on a long batch.
-    let all = store.lock().unwrap().uids_from(acct, ALL_MAIL, email)?;
-    session.lock().unwrap().ensure_mailbox(dest)?;
-    session.lock().unwrap().copy_ids(ALL_MAIL, dest, &all)?;
-    let inbox = session.lock().unwrap().uids_from(INBOX, email)?;
-    session.lock().unwrap().copy_ids(INBOX, dest, &inbox)?;
-    session.lock().unwrap().move_ids(INBOX, ALL_MAIL, &inbox)?;
+    let all = store.locked().uids_from(acct, ALL_MAIL, email)?;
+    session.locked().ensure_mailbox(dest)?;
+    session.locked().copy_ids(ALL_MAIL, dest, &all)?;
+    let inbox = session.locked().uids_from(INBOX, email)?;
+    session.locked().copy_ids(INBOX, dest, &inbox)?;
+    session.locked().move_ids(INBOX, ALL_MAIL, &inbox)?;
     // Blocked mail shouldn't stay in Important either.
     if dest == SCREENED && !all.is_empty() {
-        session.lock().unwrap().store_op(ALL_MAIL, &all, "-X-GM-LABELS (\\Important)")?;
+        session.locked().store_op(ALL_MAIL, &all, "-X-GM-LABELS (\\Important)")?;
     }
-    store.lock().unwrap().remove_inbox_from(acct, email)?;
+    store.locked().remove_inbox_from(acct, email)?;
     Ok(all.len().max(inbox.len()))
 }
 
 /// A decision about a sender empties their Lobby: back to the Inbox for
 /// "keep", else into `dest`. Nothing to do when there's no Lobby.
 pub fn release_lobby(session: &SharedSession, store: &SharedStore, acct: &str, email: &str, dest: &str) -> anyhow::Result<usize> {
-    let Ok(ids) = session.lock().unwrap().uids_from(LOBBY, email) else { return Ok(0) };
+    let Ok(ids) = session.locked().uids_from(LOBBY, email) else { return Ok(0) };
     if ids.is_empty() {
-        store.lock().unwrap().remove_from(acct, LOBBY, email)?;
+        store.locked().remove_from(acct, LOBBY, email)?;
         return Ok(0);
     }
     if dest == KEEP {
-        session.lock().unwrap().move_ids(LOBBY, INBOX, &ids)?;
+        session.locked().move_ids(LOBBY, INBOX, &ids)?;
     } else {
-        session.lock().unwrap().ensure_mailbox(dest)?;
-        session.lock().unwrap().copy_ids(LOBBY, dest, &ids)?;
-        session.lock().unwrap().move_ids(LOBBY, ALL_MAIL, &ids)?;
+        session.locked().ensure_mailbox(dest)?;
+        session.locked().copy_ids(LOBBY, dest, &ids)?;
+        session.locked().move_ids(LOBBY, ALL_MAIL, &ids)?;
     }
-    store.lock().unwrap().remove_from(acct, LOBBY, email)?;
+    store.locked().remove_from(acct, LOBBY, email)?;
     Ok(ids.len())
 }
 
 /// Undo a block: the sender's Screened Out mail goes back to the Inbox.
 pub fn unscreen_sender(session: &SharedSession, email: &str) -> anyhow::Result<usize> {
-    let ids = session.lock().unwrap().uids_from(SCREENED, email)?;
-    session.lock().unwrap().move_ids(SCREENED, INBOX, &ids)?;
+    let ids = session.locked().uids_from(SCREENED, email)?;
+    session.locked().move_ids(SCREENED, INBOX, &ids)?;
     Ok(ids.len())
 }
 
@@ -150,7 +150,7 @@ impl MailApp {
         });
         cx.notify();
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-            let (view, problems) = cx.background_executor().spawn(async move { host.lock().unwrap().sender_view(&acct) }).await;
+            let (view, problems) = cx.background_executor().spawn(async move { host.locked().sender_view(&acct) }).await;
             this.update_in(cx, |this, window, cx| {
                 for p in &problems {
                     crate::errlog::record(&this.account, p);
@@ -212,7 +212,7 @@ impl MailApp {
             let e = email.clone();
             let preview = cx
                 .background_executor()
-                .spawn(async move { store.lock().unwrap().recent_subjects(&*acct, ALL_MAIL, &e, 10).unwrap_or_default() })
+                .spawn(async move { store.locked().recent_subjects(&*acct, ALL_MAIL, &e, 10).unwrap_or_default() })
                 .await;
             this.update(cx, |this, cx| {
                 if let Some(sw) = &mut this.sweep {
@@ -257,19 +257,26 @@ impl MailApp {
         let Some(host) = self.wasm.clone() else { return true };
         let account = self.account.to_string();
         let key = key.to_string();
+        let pressed = who.email.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let acct = account.clone();
-            let (actions, problems) = cx.background_executor().spawn(async move { host.lock().unwrap().sender_key(&plugin, &acct, &who, &key) }).await;
-            this.update(cx, |this, cx| this.sweep_actions(account, actions, problems, cx)).ok();
+            let (actions, problems) = cx.background_executor().spawn(async move { host.locked().sender_key(&plugin, &acct, &who, &key) }).await;
+            this.update(cx, |this, cx| this.sweep_actions(account, &pressed, actions, problems, cx)).ok();
         })
         .detach();
         true
     }
 
     /// Carry out what a sender view's plugin answered.
-    fn sweep_actions(&mut self, account: String, actions: Vec<wasm_host::Action>, mut problems: Vec<String>, cx: &mut Context<Self>) {
+    fn sweep_actions(&mut self, account: String, pressed: &str, actions: Vec<wasm_host::Action>, mut problems: Vec<String>, cx: &mut Context<Self>) {
         for a in actions {
             match a {
+                wasm_host::Action::FileSender(d) if !d.email.eq_ignore_ascii_case(pressed) => {
+                    problems.push(format!("A sender view can only file the sender you chose ({pressed}), not {}", d.email));
+                }
+                wasm_host::Action::FileSender(d) if d.destination.as_deref().is_some_and(|l| !plugins::plugin_label_ok(l)) => {
+                    problems.push(format!("A sender view can't file mail in {}", d.destination.unwrap_or_default()));
+                }
                 wasm_host::Action::FileSender(d) => {
                     let dest = d.destination.unwrap_or_else(|| KEEP.to_string());
                     let email = d.email.to_lowercase();

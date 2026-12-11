@@ -60,7 +60,7 @@ impl MailApp {
             let (found, problems) = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut h = host.lock().unwrap();
+                    let mut h = host.locked();
                     if !h.checks_drafts() {
                         return (Vec::new(), Vec::new());
                     }

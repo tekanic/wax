@@ -151,6 +151,105 @@ pub fn load_settings() -> Option<crate::settings::Settings> {
     })
 }
 
+/// The keys settings.toml understands, for spotting typos.
+const SETTINGS_KEYS: [&str; 9] = [
+    "monospaced",
+    "hide_list_while_writing",
+    "blocks_open",
+    "signature_for_new",
+    "signature_for_replies",
+    "conversations",
+    "theme",
+    "light_theme",
+    "dark_theme",
+];
+
+/// What's wrong in settings.toml: keys Wax doesn't know (a typo is
+/// otherwise silently ignored) and values it can't read.
+pub fn settings_problems() -> Vec<String> {
+    std::fs::read_to_string(settings_file()).map(|t| problems_in_settings(&t)).unwrap_or_default()
+}
+
+fn problems_in_settings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, v) in parse(text) {
+        let bad = match k.as_str() {
+            "monospaced" | "hide_list_while_writing" | "blocks_open" | "conversations" => v != "true" && v != "false",
+            "signature_for_new" | "signature_for_replies" => v.parse::<i64>().is_err(),
+            "theme" => !matches!(v.trim().to_ascii_lowercase().as_str(), "system" | "light" | "dark"),
+            "light_theme" | "dark_theme" => false,
+            _ => {
+                let near = SETTINGS_KEYS.iter().find(|known| edit_distance(&k, known) <= 2);
+                out.push(match near {
+                    Some(known) => format!("settings.toml: unknown setting \"{k}\" (did you mean \"{known}\"?)"),
+                    None => format!("settings.toml: unknown setting \"{k}\""),
+                });
+                continue;
+            }
+        };
+        if bad {
+            let want = match k.as_str() {
+                "signature_for_new" | "signature_for_replies" => "a signature id, or 0 for none",
+                "theme" => "system, light or dark",
+                _ => "true or false",
+            };
+            out.push(format!("settings.toml: {k} = {v} isn't {want}; using the default"));
+        }
+    }
+    out
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != b[j])).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// settings.toml with `values` written in. Lines for those keys get the new
+/// value; comments, blank lines and keys Wax doesn't know stay as they
+/// were. Keys not in the file yet go at the end, with `fresh`'s comments.
+fn update_settings_text(text: &str, values: &[(&str, String)], fresh: &str) -> String {
+    let mut done = std::collections::HashSet::new();
+    let mut out = String::new();
+    for line in text.lines() {
+        let key = line.trim().split_once('=').map(|(k, _)| k.trim()).filter(|_| !line.trim_start().starts_with('#'));
+        match key.and_then(|k| values.iter().find(|(name, _)| *name == k)) {
+            Some((name, value)) if done.insert(*name) => out.push_str(&format!("{name} = {value}\n")),
+            // A repeat of a key: only the last counted, drop the rest.
+            Some(_) => {}
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    // Keys the file lacks, each with the comment lines just above it in `fresh`.
+    let mut comments = String::new();
+    for line in fresh.lines() {
+        if line.starts_with('#') {
+            comments.push_str(line);
+            comments.push('\n');
+            continue;
+        }
+        let k = line.split_once('=').map(|(k, _)| k.trim()).unwrap_or("");
+        if let Some((name, value)) = values.iter().find(|(name, _)| *name == k).filter(|(name, _)| !done.contains(name)) {
+            out.push_str(&comments);
+            out.push_str(&format!("{name} = {value}\n"));
+        }
+        comments.clear();
+    }
+    out
+}
+
 pub fn save_settings(s: &crate::settings::Settings) -> Result<()> {
     std::fs::create_dir_all(config_dir())?;
     let id = |v: Option<i64>| v.map(|i| i.to_string()).unwrap_or_else(|| "0".into());
@@ -179,7 +278,17 @@ pub fn save_settings(s: &crate::settings::Settings) -> Result<()> {
         s.theme_light.replace('"', ""),
         s.theme_dark.replace('"', ""),
     );
-    write_atomic(&settings_file(), text.as_bytes())
+    // Each setting as written above: (key, value as it goes in the file).
+    let values: Vec<(&str, String)> = text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .filter_map(|(k, v)| SETTINGS_KEYS.iter().find(|n| **n == k.trim()).map(|n| (*n, v.trim().to_string())))
+        .collect();
+    // Keep what's in the file now, comments and unknown keys included.
+    let now = std::fs::read_to_string(settings_file()).unwrap_or_default();
+    let merged = if now.trim().is_empty() { text } else { update_settings_text(&now, &values, &text) };
+    write_atomic(&settings_file(), merged.as_bytes())
 }
 
 // ----- Signatures ------------------------------------------------------------
@@ -412,4 +521,25 @@ mod migrate_tests {
         assert!(super::migrate_between(&old, &new).unwrap().is_empty());
         std::fs::remove_dir_all(base).ok();
     }
+
+    #[test]
+    fn settings_typos_are_reported() {
+        let p = super::problems_in_settings("monospace = true\nconversations = yes\ntheme = \"dark\"\nsignature_for_new = 0\nwhatever = 1\n");
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(p.iter().any(|x| x.contains("did you mean \"monospaced\"")));
+        assert!(p.iter().any(|x| x.contains("conversations = yes")));
+        assert!(p.iter().any(|x| x.contains("\"whatever\"") && !x.contains("did you mean")));
+    }
+
+    #[test]
+    fn saving_settings_keeps_comments_and_unknown_keys() {
+        let now = "# my notes\nmonospaced = false # I like it\n\nlegacy_thing = 3\ntheme = \"light\"\n";
+        let fresh = "# Wax settings.\nmonospaced = true\n# Theme help.\ntheme = \"dark\"\n# Ids.\nsignature_for_new = 0\n";
+        let values = [("monospaced", "true".to_string()), ("theme", "\"dark\"".to_string()), ("signature_for_new", "0".to_string())];
+        assert_eq!(
+            super::update_settings_text(now, &values, fresh),
+            "# my notes\nmonospaced = true\n\nlegacy_thing = 3\ntheme = \"dark\"\n# Ids.\nsignature_for_new = 0\n"
+        );
+    }
+
 }

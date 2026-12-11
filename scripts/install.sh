@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/.."
 # Homebrew's Rust can shadow rustup's, which has the wasm32-wasip2 target.
-for t in "$HOME"/.rustup/toolchains/stable-*/bin; do
+for t in "$HOME"/.rustup/toolchains/stable-*/bin(N); do
   [ -x "$t/cargo" ] && PATH="$t:$PATH" && export PATH
   break
 done

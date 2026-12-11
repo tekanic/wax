@@ -33,7 +33,7 @@ fn bring_back(s: &mut Session, mids: &[String], unlabel: bool) -> anyhow::Result
         }
         s.copy_ids(ALL_MAIL, mail::INBOX, &uids)?;
         if unlabel {
-            s.store_op(ALL_MAIL, &uids, &format!("-X-GM-LABELS ({})", mail::imap_quote(SNOOZED)))?;
+            s.store_op(ALL_MAIL, &uids, &format!("-X-GM-LABELS ({})", mail::imap_mailbox(SNOOZED)))?;
         }
         s.store_op(ALL_MAIL, &uids, "-FLAGS.SILENT (\\Seen)")?;
         n += uids.len();
@@ -73,7 +73,7 @@ impl MailApp {
         }
         let Some(store) = self.store.clone() else { return };
         let now = chrono::Utc::now().timestamp();
-        let due = store.lock().unwrap().reminders_due(now).unwrap_or_default();
+        let due = store.locked().reminders_due(now).unwrap_or_default();
         if due.is_empty() {
             return;
         }
@@ -101,7 +101,7 @@ impl MailApp {
                         for r in list {
                             let result = wake(&mut session, &r, &own[&account]).map_err(|e| format!("{e:#}"));
                             if result.is_ok() {
-                                st.lock().unwrap().delete_reminder(r.id).ok();
+                                st.locked().delete_reminder(r.id).ok();
                             }
                             out.push((r, result));
                         }
@@ -152,13 +152,16 @@ impl MailApp {
 
     pub fn snooze(&mut self, account: &str, targets: Vec<Envelope>, due: i64, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
+        if targets.iter().any(|e| !e.message_id.as_deref().is_some_and(mail::findable_message_id)) {
+            return self.say_error("Can't snooze this: a message in it has no usable Message-ID, so Wax couldn't bring it back".into(), cx);
+        }
         let mids: Vec<String> = targets.iter().filter_map(|e| e.message_id.clone()).collect();
         if mids.is_empty() {
             return self.say_error("Can't snooze this message: it has no Message-ID".into(), cx);
         }
         let now = chrono::Utc::now().timestamp();
         let subject = targets.first().map(|e| e.subject.to_string()).unwrap_or_default();
-        store.lock().unwrap().drop_reminders_for(account, SNOOZE, &mids).ok();
+        store.locked().drop_reminders_for(account, SNOOZE, &mids).ok();
         let r = Reminder {
             id: 0,
             account: account.to_string(),
@@ -169,7 +172,7 @@ impl MailApp {
             created: now,
             due,
         };
-        let id = match store.lock().unwrap().add_reminder(&r) {
+        let id = match store.locked().add_reminder(&r) {
             Ok(id) => id,
             Err(e) => return self.say_error(format!("Could not snooze: {e:#}"), cx),
         };
@@ -194,25 +197,36 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut s = session.lock().unwrap();
+                    let mut s = session.locked();
                     s.ensure_mailbox(SNOOZED)?;
                     let mut by_box: std::collections::BTreeMap<String, Vec<String>> = Default::default();
                     for e in &targets {
                         by_box.entry(e.mailbox.clone()).or_default().push(e.id.clone());
                     }
-                    for (mailbox, ids) in by_box {
-                        s.copy_ids(&mailbox, SNOOZED, &ids)?;
-                        if mailbox.eq_ignore_ascii_case(mail::INBOX) {
-                            s.move_ids(mail::INBOX, ALL_MAIL, &ids)?;
+                    // Label everything as Snoozed first, then take it out of
+                    // the Inbox in one last step. If anything fails, take the
+                    // label back off, so nothing is left snoozed with no
+                    // reminder to bring it back.
+                    let labelled = by_box.iter().try_for_each(|(mailbox, ids)| s.copy_ids(mailbox, SNOOZED, ids));
+                    let inbox = by_box.iter().find(|(m, _)| m.eq_ignore_ascii_case(mail::INBOX)).map(|(_, ids)| ids.clone()).unwrap_or_default();
+                    let result = labelled.and_then(|()| if inbox.is_empty() { Ok(()) } else { s.move_ids(mail::INBOX, ALL_MAIL, &inbox) });
+                    if result.is_err() {
+                        let mut snoozed: Vec<String> = Vec::new();
+                        for mid in targets.iter().filter_map(|e| e.message_id.as_deref()) {
+                            snoozed.extend(s.uids_by_message_id(SNOOZED, mid).unwrap_or_default());
+                        }
+                        // Moving out of a label to All Mail just drops that label.
+                        if !snoozed.is_empty() {
+                            s.move_ids(SNOOZED, ALL_MAIL, &snoozed).ok();
                         }
                     }
-                    anyhow::Ok(())
+                    result
                 })
                 .await;
             this.update(cx, |this, cx| match result {
                 Ok(()) => this.refresh_folders(cx),
                 Err(e) => {
-                    st.lock().unwrap().delete_reminder(id).ok();
+                    st.locked().delete_reminder(id).ok();
                     this.restore_items(hidden, cx);
                     this.say_error(format!("Could not snooze: {e:#}"), cx);
                 }
@@ -240,7 +254,7 @@ impl MailApp {
             created: message.ts,
             due,
         };
-        let store = store.lock().unwrap();
+        let store = store.locked();
         store.drop_reminders_for(account, FOLLOW_UP, &[mid]).ok();
         match store.add_reminder(&r) {
             Ok(_) => {

@@ -20,6 +20,12 @@ for name in $names; do
   wasm=$(ls "plugins/$name"/target/wasm32-wasip2/release/*.wasm | head -1)
   mkdir -p "$dest/$name"
   cp "$wasm" "$dest/$name/plugin.wasm"
+  # Grants hold for one plugin.wasm. This build is yours, so keep them.
+  if [ -f "$dest/$name/grants.toml" ]; then
+    hash=$(shasum -a 256 "$dest/$name/plugin.wasm" | cut -d' ' -f1)
+    sed "s/^plugin = .*/plugin = \"$hash\"/" "$dest/$name/grants.toml" > "$dest/$name/grants.toml.new"
+    mv "$dest/$name/grants.toml.new" "$dest/$name/grants.toml"
+  fi
   if [ ! -f "$dest/$name/config.toml" ] && [ -f "plugins/$name/config.example.toml" ]; then
     cp "plugins/$name/config.example.toml" "$dest/$name/config.toml"
   fi

@@ -110,6 +110,11 @@ pub struct Original {
     pub quoted: String,
     /// (name, bytes) of attached files.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Only present on our own drafts: the message it answers, and the
+    /// composer settings saved with it (X-Wax-Mono, X-Wax-Signature).
+    pub in_reply_to: Option<String>,
+    pub mono: Option<bool>,
+    pub signature: Option<Option<i64>>,
 }
 
 /// Prefill a draft from the message being answered or forwarded.
@@ -141,7 +146,10 @@ pub fn prefill(kind: Kind, orig: &Original, mine: &[String]) -> Draft {
             let cc = keep(cc);
             if to.is_empty() {
                 // Replying to your own message: answer the original recipients.
-                to = orig.to.clone();
+                to = keep(orig.to.clone());
+                if to.is_empty() {
+                    to = orig.to.clone();
+                }
             }
             d.to = join_addresses(&to);
             d.cc = join_addresses(&cc);
@@ -169,14 +177,23 @@ pub fn prefill(kind: Kind, orig: &Original, mine: &[String]) -> Draft {
     d
 }
 
-/// Reopen a message from Gmail's Drafts folder for editing.
+/// Reopen a message from Gmail's Drafts folder for editing. Drafts Wax
+/// saved keep their Markdown as the text part, so the body comes back as
+/// it was typed; threading and From come from the headers.
 pub fn from_server_draft(orig: &Original, mailbox: &str, id: &str) -> Draft {
     let mut d = Draft::new();
+    d.kind = match &orig.in_reply_to {
+        Some(_) if orig.subject.trim_start().to_ascii_lowercase().starts_with("fwd:") => Kind::Forward,
+        Some(_) => Kind::Reply,
+        None => Kind::New,
+    };
+    d.in_reply_to = orig.in_reply_to.clone();
+    d.from = orig.from.first().cloned();
     d.to = join_addresses(&orig.to);
     d.cc = join_addresses(&orig.cc);
     d.bcc = join_addresses(&orig.bcc);
     d.subject = orig.subject.clone();
-    d.body = orig.text.clone();
+    d.body = orig.text.replace("\r\n", "\n");
     d.references = orig.references.clone();
     d.server_draft = Some((mailbox.to_string(), id.to_string()));
     d.attachments = crate::attach::stage(&orig.files);
@@ -202,7 +219,7 @@ fn quote(text: &str) -> String {
 pub fn display_address(name: &str, email: &str) -> String {
     if name.trim().is_empty() || name == email {
         email.to_string()
-    } else if name.contains(',') || name.contains('"') {
+    } else if name.contains([',', ';', '"', '<', '>', '@', ':']) {
         format!("\"{}\" <{email}>", name.replace('"', ""))
     } else {
         format!("{name} <{email}>")
@@ -215,7 +232,12 @@ fn join_addresses(list: &[(String, String)]) -> String {
 
 /// Parse "Name <a@b.c>, d@e.f; \"Last, First\" <g@h.i>" into (name, email).
 pub fn parse_addresses(field: &str) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::new();
+    split_addresses(field).iter().map(|p| parse_address(p)).collect()
+}
+
+/// Split an address field at commas and semicolons outside quotes, so
+/// "Doe, Jane" <j@x.com> stays one address.
+fn split_addresses(field: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_quotes = false;
     let mut in_angle = false;
@@ -234,33 +256,24 @@ pub fn parse_addresses(field: &str) -> Result<Vec<(String, String)>> {
         current.push(c);
     }
     parts.push(current);
-    for part in parts {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let (name, email) = match (part.rfind('<'), part.rfind('>')) {
-            (Some(a), Some(b)) if a < b => (part[..a].trim().trim_matches('"').trim().to_string(), part[a + 1..b].trim().to_string()),
-            _ => (String::new(), part.trim_matches('"').to_string()),
-        };
-        let valid = email.contains('@')
-            && !email.starts_with('@')
-            && !email.ends_with('@')
-            && !email.contains(char::is_whitespace);
-        if !valid {
-            return Err(anyhow!("\"{part}\" doesn't look like an email address"));
-        }
-        out.push((name, email));
+    parts.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+}
+
+/// One "Name <a@b.c>" or bare "a@b.c" as (name, email).
+fn parse_address(part: &str) -> Result<(String, String)> {
+    let (name, email) = match (part.rfind('<'), part.rfind('>')) {
+        (Some(a), Some(b)) if a < b => (part[..a].trim().trim_matches('"').trim().to_string(), part[a + 1..b].trim().to_string()),
+        _ => (String::new(), part.trim_matches('"').to_string()),
+    };
+    let valid = email.contains('@') && !email.starts_with('@') && !email.ends_with('@') && !email.contains(char::is_whitespace);
+    if !valid {
+        return Err(anyhow!("\"{part}\" doesn't look like an email address"));
     }
-    Ok(out)
+    Ok((name, email))
 }
 
 pub fn parse_lenient(field: &str) -> Vec<(String, String)> {
-    field
-        .split([',', ';'])
-        .filter_map(|p| parse_addresses(p).ok())
-        .flatten()
-        .collect()
+    split_addresses(field).iter().filter_map(|p| parse_address(p).ok()).collect()
 }
 
 /// The RFC 5322 bytes for a draft, ready for SMTP or a Drafts APPEND.
@@ -301,10 +314,21 @@ pub fn render_bodies(d: &Draft, sig: Option<&crate::signature::Signature>, previ
         text.push_str("\n\n");
         text.push_str(quoted.trim_end());
         html.push_str("<br>");
-        html.push_str(&crate::md::to_email_html(quoted, d.mono));
+        html.push_str(&crate::md::to_quote_html(quoted, d.mono));
     }
     text.push('\n');
     (text, html)
+}
+
+/// Settings that `with_defaults` fills in, put back to how the draft was
+/// saved.
+pub fn restore_saved_settings(d: &mut Draft, orig: &Original) {
+    if let Some(mono) = orig.mono {
+        d.mono = mono;
+    }
+    if let Some(sig) = orig.signature {
+        d.signature = sig;
+    }
 }
 
 pub fn build_message(
@@ -348,7 +372,16 @@ pub fn build_message(
         .date(chrono::Utc::now().timestamp())
         ;
     let (text, html) = render_bodies(d, sig, false);
+    // A draft's text part is its Markdown exactly as typed (formulas
+    // included), so reopening it from Gmail gives back the same body.
+    let text = if strict { text } else { format!("{}\n", d.body.trim_end()) };
     b = b.body(mime_tree(d, sig, text, html, strict)?);
+    if !strict {
+        use mail_builder::headers::raw::Raw;
+        b = b.header("X-Wax-Mono", Raw::new(if d.mono { "1" } else { "0" }));
+        let sig = d.signature.map_or_else(|| "none".to_string(), |id| id.to_string());
+        b = b.header("X-Wax-Signature", Raw::new(sig));
+    }
     if let Some(to) = to {
         b = b.to(to);
     }
@@ -664,6 +697,71 @@ mod tests {
         let f = prefill(Kind::Forward, &orig, &["me@g.com".to_string()]);
         assert_eq!(f.subject, "Fwd: Plans");
         assert!(f.to.is_empty());
+    }
+
+    #[test]
+    fn a_draft_reopens_as_it_was_saved() {
+        let mut d = Draft::new();
+        d.kind = Kind::Reply;
+        d.to = "Ann <ann@a.com>".into();
+        d.subject = "Re: Quote".into();
+        d.body = "| Item | Qty | Price | Amount =Qty*Price |\n|---|---|---|---|\n| Pens | 2 | $1 | $2 |\n\nOn Mon, Ann wrote:\n> How much?".into();
+        d.in_reply_to = Some("m1@a.com".into());
+        d.references = vec!["m1@a.com".into()];
+        d.mono = false;
+        d.signature = Some(3);
+        d.from = Some(("Sales".into(), "sales@me.com".into()));
+        let (raw, _) = build_message(&d, "me@me.com", false, None).unwrap();
+        let orig = crate::mail::parse_original(&raw).unwrap();
+        let mut back = from_server_draft(&orig, "[Gmail]/Drafts", "9");
+        back.mono = true;
+        back.signature = None;
+        restore_saved_settings(&mut back, &orig);
+        assert_eq!(back.body, d.body);
+        assert_eq!(back.kind, Kind::Reply);
+        assert_eq!(back.in_reply_to.as_deref(), Some("m1@a.com"));
+        assert_eq!(back.from, d.from);
+        assert!(!back.mono);
+        assert_eq!(back.signature, Some(3));
+
+        d.signature = None;
+        let (raw, _) = build_message(&d, "me@me.com", false, None).unwrap();
+        let mut back = from_server_draft(&crate::mail::parse_original(&raw).unwrap(), "[Gmail]/Drafts", "9");
+        back.signature = Some(1);
+        restore_saved_settings(&mut back, &crate::mail::parse_original(&raw).unwrap());
+        assert_eq!(back.signature, None);
+
+        let (sent, _) = build_message(&d, "me@me.com", true, None).unwrap();
+        let sent = String::from_utf8(sent).unwrap();
+        assert!(!sent.contains("X-Wax-"), "{sent}");
+        assert!(!sent.contains("=Qty*Price"), "{sent}");
+    }
+
+    #[test]
+    fn names_with_separators_survive_a_round_trip() {
+        let field = "\"Doe, Jane\" <j@x.com>, \"Smith; John\" <s@x.com>, bad, k@x.com";
+        assert_eq!(
+            parse_lenient(field),
+            vec![("Doe, Jane".into(), "j@x.com".into()), ("Smith; John".into(), "s@x.com".into()), ("".into(), "k@x.com".into())]
+        );
+        let joined = join_addresses(&parse_lenient(field));
+        assert_eq!(joined, "\"Doe, Jane\" <j@x.com>, \"Smith; John\" <s@x.com>, k@x.com");
+        assert_eq!(parse_addresses(&joined).unwrap().len(), 3);
+        assert_eq!(display_address("a@b.com", "x@y.com"), "\"a@b.com\" <x@y.com>");
+    }
+
+    #[test]
+    fn replying_to_my_own_message_skips_me() {
+        let orig = Original {
+            from: vec![("Me".into(), "me@g.com".into())],
+            to: vec![("Me".into(), "me@g.com".into()), ("Bo".into(), "bo@b.com".into()), ("Bo".into(), "BO@b.com".into())],
+            subject: "Plans".into(),
+            ..Default::default()
+        };
+        let mine = ["me@g.com".to_string()];
+        assert_eq!(prefill(Kind::Reply, &orig, &mine).to, "Bo <bo@b.com>");
+        let to_self = Original { to: vec![("Me".into(), "me@g.com".into())], ..orig };
+        assert_eq!(prefill(Kind::Reply, &to_self, &mine).to, "Me <me@g.com>");
     }
 
     #[test]

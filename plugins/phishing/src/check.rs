@@ -279,6 +279,15 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> impl Iterator<Item
     headers.iter().filter(move |(k, _)| k.to_lowercase() == name).map(|(_, v)| v.as_str())
 }
 
+/// Gmail found the From domain forged: its own Authentication-Results say
+/// DMARC failed. Checked before trusting a known sender, since a forged
+/// From looks exactly like someone you know.
+pub fn spoofed(headers: &[(String, String)]) -> bool {
+    header(headers, "authentication-results")
+        .map(str::to_lowercase)
+        .any(|a| a.contains("mx.google.com") && a.contains("dmarc=fail"))
+}
+
 pub fn host(url: &str) -> Option<String> {
     let rest = url.trim().split_once("://").filter(|(scheme, _)| matches!(scheme.to_lowercase().as_str(), "http" | "https"))?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -312,15 +321,19 @@ pub fn check_body(m: &Mail, b: &Body, contacts: &[Contact], settings: &Settings,
         v.reasons.push(why);
     };
     let dom = domain(m.email);
-    if dom.is_empty() || settings.trust.iter().any(|t| belongs(&dom, t)) {
+    if dom.is_empty() {
+        return v;
+    }
+    if spoofed(b.headers) {
+        add(3, format!("Gmail couldn't confirm it really came from {dom} (DMARC failed)"));
+    }
+    if settings.trust.iter().any(|t| belongs(&dom, t)) {
         return v;
     }
     let site = base(&dom);
     if let Some(auth) = header(b.headers, "authentication-results").find(|a| a.to_lowercase().contains("mx.google.com")) {
         let a = auth.to_lowercase();
-        if a.contains("dmarc=fail") {
-            add(3, format!("Gmail couldn't confirm it really came from {dom} (DMARC failed)"));
-        } else if (a.contains("spf=fail") || a.contains("dkim=fail")) && !a.contains("dkim=pass") {
+        if !a.contains("dmarc=fail") && (a.contains("spf=fail") || a.contains("dkim=fail")) && !a.contains("dkim=pass") {
             add(1, format!("Gmail couldn't fully check it came from {dom}"));
         }
     }
@@ -432,7 +445,10 @@ pub fn check(m: &Mail, contacts: &[Contact], settings: &Settings) -> Verdict {
         }
     }
     if let Some(at) = m.name.find('@') {
-        let start = m.name[..at].rfind(|c: char| c.is_whitespace() || c == '<' || c == '(' || c == '"').map_or(0, |i| i + 1);
+        let start = m.name[..at]
+            .char_indices()
+            .rfind(|&(_, c)| c.is_whitespace() || c == '<' || c == '(' || c == '"')
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let shown = domain(m.name[start..].split(|c: char| c.is_whitespace() || c == '>' || c == ')' || c == '"').next().unwrap_or(""));
         if !shown.is_empty() && base(&shown) != site {
             add(3, format!("its name shows an address at {shown}, but it came from {dom}"));
@@ -502,6 +518,20 @@ mod tests {
     }
 
     #[test]
+    fn a_trusted_domain_still_needs_to_pass_dmarc() {
+        let headers = vec![("Authentication-Results".to_string(), "mx.google.com; spf=fail; dmarc=fail (p=NONE)".to_string())];
+        let none: Vec<(String, String)> = Vec::new();
+        let trusting = settings("trust = \"emco.com\"\n");
+        let mail = Mail { name: "CEO", email: "ceo@emco.com", subject: "", me: &[] };
+        let forged = check_body(&mail, &Body { text: "", links: &none, headers: &headers, attachments: &[] }, &[], &trusting, false);
+        assert!(forged.score >= THRESHOLD, "{forged:?}");
+        let real = check_body(&mail, &Body { text: "", links: &none, headers: &none, attachments: &[] }, &[], &trusting, false);
+        assert_eq!(real.score, 0);
+        assert!(spoofed(&headers));
+        assert!(!spoofed(&[("Authentication-Results".into(), "mx.google.com; dmarc=pass".into())]));
+    }
+
+    #[test]
     fn content_signals() {
         let s = |v: Verdict| v.score;
         let shop = ("Shop", "news@shop.example");
@@ -554,6 +584,8 @@ mod tests {
         assert!(!flagged(&run("Dana Smith", "dan.s@freemail.xyz", "Photo log")));
         assert!(flagged(&run("Lab", "results@ernco.com", "Results")));
         assert!(flagged(&run("service@paypal.com", "x@random.ru", "hi")));
+        assert!(flagged(&run("Support\u{a0}service@paypal.com", "x@random.ru", "hi")));
+        assert!(flagged(&run("Support\u{3000}service@paypal.com", "x@random.ru", "hi")));
         assert!(flagged(&run("Support", "help@xn--pypal-4ve.com", "hi")));
         assert!(flagged(&run("Acme Bank", "alerts@acme-bank-alerts.com", "hi")));
         let blocked = run("pat", "alert-357-934232@qdibo.khw", "We've blocked your account! 🚫Your photos and videos will bedeleted on 23-11-2026 ⚠️ Renewyour subscription for free now!");

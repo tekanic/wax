@@ -12,6 +12,7 @@
 //! client: its downloaded JSON is copied to `google-client.json` in the
 //! data folder. (Google treats a desktop client's secret as not secret.)
 
+use crate::Locked;
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
@@ -128,19 +129,19 @@ fn signed_out_set() -> &'static Mutex<HashSet<String>> {
 }
 
 pub fn mark_signed_out(email: &str) {
-    signed_out_set().lock().unwrap().insert(email.to_lowercase());
+    signed_out_set().locked().insert(email.to_lowercase());
 }
 
 pub fn mark_signed_in(email: &str) {
-    signed_out_set().lock().unwrap().remove(&email.to_lowercase());
+    signed_out_set().locked().remove(&email.to_lowercase());
 }
 
 pub fn is_signed_out(email: &str) -> bool {
-    signed_out_set().lock().unwrap().contains(&email.to_lowercase())
+    signed_out_set().locked().contains(&email.to_lowercase())
 }
 
 pub fn signed_out() -> Vec<String> {
-    let mut v: Vec<String> = signed_out_set().lock().unwrap().iter().cloned().collect();
+    let mut v: Vec<String> = signed_out_set().locked().iter().cloned().collect();
     v.sort();
     v
 }
@@ -150,6 +151,19 @@ pub fn signed_out() -> Vec<String> {
 fn cache() -> &'static Mutex<HashMap<String, (String, Instant)>> {
     static C: OnceLock<Mutex<HashMap<String, (String, Instant)>>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// One lock per account, held while refreshing its token, so callers that
+/// arrive meanwhile wait and reuse the new token instead of each asking
+/// Google for one.
+fn refreshing(email: &str) -> std::sync::Arc<Mutex<()>> {
+    static R: OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = OnceLock::new();
+    R.get_or_init(Default::default).locked().entry(email.to_string()).or_default().clone()
+}
+
+/// The account's access token, if one is cached and not about to expire.
+fn cached(email: &str) -> Option<String> {
+    cache().locked().get(email).filter(|(_, until)| Instant::now() < *until).map(|(t, _)| t.clone())
 }
 
 fn post_form(url: &str, form: &[(&str, &str)]) -> Result<serde_json::Value> {
@@ -187,7 +201,7 @@ fn remember(email: &str, v: &serde_json::Value) -> Option<String> {
     let secs = v.get("expires_in").and_then(|e| e.as_u64()).unwrap_or(3600);
     // Renew a minute early so a login never races the expiry.
     let until = Instant::now() + Duration::from_secs(secs.saturating_sub(60));
-    cache().lock().unwrap().insert(email.to_lowercase(), (token.clone(), until));
+    cache().locked().insert(email.to_lowercase(), (token.clone(), until));
     Some(token)
 }
 
@@ -195,10 +209,13 @@ fn remember(email: &str, v: &serde_json::Value) -> Option<String> {
 /// token when needed.
 pub fn access_token(email: &str) -> Result<String> {
     let key = email.to_lowercase();
-    if let Some((t, until)) = cache().lock().unwrap().get(&key) {
-        if Instant::now() < *until {
-            return Ok(t.clone());
-        }
+    if let Some(t) = cached(&key) {
+        return Ok(t);
+    }
+    let lock = refreshing(&key);
+    let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = cached(&key) {
+        return Ok(t);
     }
     let client = load_client().ok_or_else(|| anyhow!("Google sign-in isn't set up: choose the client file in Settings → Accounts"))?;
     let Some(refresh) = keychain_get(&key) else {
@@ -210,9 +227,12 @@ pub fn access_token(email: &str) -> Result<String> {
         &[("client_id", &client.id), ("client_secret", &client.secret), ("refresh_token", &refresh), ("grant_type", "refresh_token")],
     )
     .map_err(|e| match e.downcast_ref::<TokenError>() {
+        Some(t) if t.code == "invalid_grant" && keychain_get(&key).as_deref() != Some(refresh.as_str()) => {
+            anyhow!("{email} was signed in again while an older sign-in was being renewed; try again")
+        }
         Some(t) if t.code == "invalid_grant" => {
             keychain_delete(&key);
-            cache().lock().unwrap().remove(&key);
+            cache().locked().remove(&key);
             mark_signed_out(&key);
             anyhow!("Google signed {email} out (password change, revoked access, or the app is still in Testing). Sign in again in Settings → Accounts.")
         }
@@ -228,7 +248,7 @@ pub fn sign_out(email: &str) {
         ureq::post(REVOKE_URL).timeout(Duration::from_secs(10)).send_form(&[("token", &refresh)]).ok();
     }
     keychain_delete(&key);
-    cache().lock().unwrap().remove(&key);
+    cache().locked().remove(&key);
 }
 
 // ----- Signing in ------------------------------------------------------------------
@@ -322,9 +342,7 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
             Ok((mut s, _)) => {
                 s.set_nonblocking(false)?;
                 s.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let mut buf = [0u8; 8192];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let params = callback_params(&String::from_utf8_lossy(&buf[..n]));
+                let params = callback_params(&read_request_line(&mut s));
                 // Browsers also ask for /favicon.ico and the like.
                 if params.contains_key("code") || params.contains_key("error") {
                     break (s, params);
@@ -390,6 +408,22 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
     result
 }
 
+
+/// The first line of an HTTP request ("GET /?code=… HTTP/1.1"), which holds
+/// what Google sent back. One read can return part of it: the browser may
+/// send the request in pieces, so read until the line ends.
+fn read_request_line(s: &mut impl std::io::Read) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !got.windows(2).any(|w| w == b"\r\n") && got.len() < 16 * 1024 {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&got);
+    text.split("\r\n").next().unwrap_or("").to_string()
+}
 #[cfg(test)]
 mod tests {
     use super::{auth_url, callback_params, id_claims, is_signed_out, mark_signed_in, mark_signed_out, parse_client, pkce_challenge, signed_out};
@@ -430,4 +464,26 @@ mod tests {
         assert!(parse_client(r#"{"installed":{"client_id":"nope"}}"#).is_err());
         assert!(parse_client(r#"{"web":{"client_id":"1-x.apps.googleusercontent.com","client_secret":"s"}}"#).is_err());
     }
+
+    #[test]
+    fn reads_a_callback_sent_in_pieces() {
+        struct Pieces(Vec<&'static [u8]>);
+        impl std::io::Read for Pieces {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let p = self.0.remove(0);
+                buf[..p.len()].copy_from_slice(p);
+                Ok(p.len())
+            }
+        }
+        let mut s = Pieces(vec![b"GET /?code=4%2Fab", b"c&state=xyz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"]);
+        let line = super::read_request_line(&mut s);
+        assert_eq!(line, "GET /?code=4%2Fabc&state=xyz HTTP/1.1");
+        let params = super::callback_params(&line);
+        assert_eq!(params.get("code").map(String::as_str), Some("4/abc"));
+        assert_eq!(params.get("state").map(String::as_str), Some("xyz"));
+    }
+
 }

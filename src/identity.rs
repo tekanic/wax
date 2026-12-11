@@ -88,7 +88,12 @@ pub fn save(identity: &Identity) -> Result<i64> {
     if i.id == 0 {
         i.id = load().iter().map(|x| x.id).max().unwrap_or(0) + 1;
     }
-    let target = dir().join(file_name(&i.email));
+    // Two identities can share an address (a different name, say): don't
+    // let the second overwrite the first's file.
+    let mut target = dir().join(file_name(&i.email));
+    if read(&target).is_some_and(|other| other.id != i.id) {
+        target = dir().join(file_name(&format!("{}-{}", i.email, i.id)));
+    }
     if let Some(old) = path_of(i.id).filter(|p| p != &target) {
         std::fs::remove_file(old).ok();
     }

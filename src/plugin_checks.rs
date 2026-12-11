@@ -45,7 +45,7 @@ pub fn record(
             let actions = keep_safe(reason, actions);
             for a in &actions {
                 if let Action::Warn(text) = a {
-                    store.lock().unwrap().add_warning(account, &key, &plugin, text).ok();
+                    store.locked().add_warning(account, &key, &plugin, text).ok();
                     out.warned.push((key.clone(), text.clone()));
                 }
             }
@@ -62,7 +62,7 @@ pub fn record(
             }
         }
     }
-    let store = store.lock().unwrap();
+    let store = store.locked();
     for (id, version) in checkers {
         store.mark_checked(account, &keys, id, version).ok();
     }
@@ -77,7 +77,7 @@ impl MailApp {
     pub fn load_warnings(&mut self, e: &Envelope) {
         let Some(store) = &self.store else { return };
         let (account, key) = (self.account_of(e).to_string(), message_key(e));
-        let found = store.lock().unwrap().warnings(&account, &key);
+        let found = store.locked().warnings(&account, &key);
         if found.is_empty() {
             self.warnings.remove(&(account, key));
         } else {
@@ -103,12 +103,13 @@ impl MailApp {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut h = host.lock().unwrap();
+                    let mut h = host.locked();
                     let before = h.running_checkers();
-                    if before.is_empty() || store.lock().unwrap().checked_by_all(&a, &k, &before) {
+                    if before.is_empty() || store.locked().checked_by_all(&a, &k, &before) {
                         return None;
                     }
                     h.arrival = wasm_host::Arrival {
+                        account: a.clone(),
                         mine,
                         readable: Some(HashSet::from([(e.mailbox.clone(), e.id.clone())])),
                         sessions: Arc::new(Mutex::new(session.iter().map(|s| (a.clone(), s.clone())).collect())),
@@ -147,8 +148,9 @@ impl MailApp {
         if spam.is_empty() {
             return Outcome { warned: Vec::new(), labelled: 0, problems: Vec::new() };
         }
-        let mut h = host.lock().unwrap();
+        let mut h = host.locked();
         h.arrival = wasm_host::Arrival {
+            account: account.to_string(),
             mine,
             readable: Some(spam.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect()),
             sessions: Arc::new(Mutex::new(HashMap::from([(account.to_string(), session.clone())]))),
@@ -174,10 +176,10 @@ impl MailApp {
             return;
         }
         let (Some(host), Some(store)) = (self.wasm.clone(), self.store.clone()) else { return };
-        let Some((name, version, dir)) = host.lock().unwrap().plugins.iter().find(|p| p.id == plugin && p.running() && p.scans()).map(|p| (p.name(), p.version(), p.dir.clone())) else {
+        let Some((name, version, dir)) = self.plugin_rows().into_iter().find(|p| p.id == plugin && p.running && p.scans).map(|p| (p.name, p.version, p.dir)) else {
             return;
         };
-        let todo = store.lock().unwrap().unchecked(plugin, &version).unwrap_or_default();
+        let todo = store.locked().unchecked(plugin, &version).unwrap_or_default();
         let accounts: Vec<String> = self.accounts.iter().map(|a| a.email.clone()).collect();
         let todo: Vec<Envelope> = todo.into_iter().filter(|e| accounts.iter().any(|a| a == e.account.as_ref())).collect();
         let total = todo.len();
@@ -204,9 +206,10 @@ impl MailApp {
                     let out = cx
                         .background_executor()
                         .spawn(async move {
-                            let mut h = h.lock().unwrap();
+                            let mut h = h.locked();
                             let version = h.plugins.iter().find(|x| x.id == p).map(|x| x.version()).unwrap_or_default();
                             h.arrival = wasm_host::Arrival {
+                                account: acct.clone(),
                                 mine,
                                 readable: Some(chunk.iter().filter(|e| e.ts >= recent_since).map(|e| (e.mailbox.clone(), e.id.clone())).collect()),
                                 sessions: sessions.clone(),
@@ -222,7 +225,7 @@ impl MailApp {
                             let alive = h.plugins.iter().any(|x| x.id == p && x.running());
                             h.arrival = Default::default();
                             drop(h);
-                            let session = sessions.lock().unwrap().get(&acct).cloned();
+                            let session = sessions.locked().get(&acct).cloned();
                             let checkers = if alive { vec![(p.clone(), version)] } else { Vec::new() };
                             let mut out = record(&st, session.as_ref(), &acct, results, &checkers, CheckReason::Existing);
                             out.problems.extend(probs);
@@ -285,15 +288,15 @@ impl MailApp {
         if crate::demo::on() {
             return;
         }
-        let Some(host) = self.wasm.clone() else { return };
-        let due: Vec<String> = host
-            .lock()
-            .unwrap()
-            .plugins
-            .iter()
-            .filter(|p| p.running() && p.scans())
-            .filter(|p| std::fs::read_to_string(p.dir.join("scanned")).map(|v| v.trim() != p.version()).unwrap_or(true))
-            .map(|p| p.id.clone())
+        if self.wasm.is_none() {
+            return;
+        }
+        let due: Vec<String> = self
+            .plugin_rows()
+            .into_iter()
+            .filter(|p| p.running && p.scans)
+            .filter(|p| std::fs::read_to_string(p.dir.join("scanned")).map(|v| v.trim() != p.version).unwrap_or(true))
+            .map(|p| p.id)
             .collect();
         if let Some(first) = due.first() {
             self.start_scan(first, cx);

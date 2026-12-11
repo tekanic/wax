@@ -139,7 +139,7 @@ impl MailApp {
         }
         if !rules_file(&acct).exists() {
             if let Some(store) = &self.store {
-                let store = store.lock().unwrap();
+                let store = store.locked();
                 let old = store.rules(&acct).unwrap_or_default();
                 if !old.is_empty() && save(&acct, &old, &HashMap::new()).is_ok() {
                     store.clear_rules(&acct).ok();

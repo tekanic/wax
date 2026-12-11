@@ -51,7 +51,7 @@ impl MailApp {
     pub fn refresh_commands(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.wasm.clone() else { return };
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let (cmds, problems) = cx.background_executor().spawn(async move { host.lock().unwrap().commands() }).await;
+            let (cmds, problems) = cx.background_executor().spawn(async move { host.locked().commands() }).await;
             this.update(cx, |this, cx| {
                 this.plugin_commands = cmds;
                 for p in &problems {
@@ -113,7 +113,7 @@ impl MailApp {
         let Some(host) = self.wasm.clone() else { return };
         let (plugin, id) = (plugin.to_string(), id.to_string());
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-            let (cmds, _) = cx.background_executor().spawn(async move { host.lock().unwrap().commands() }).await;
+            let (cmds, _) = cx.background_executor().spawn(async move { host.locked().commands() }).await;
             this.update_in(cx, |this, window, cx| {
                 let Some(command) = cmds.iter().find(|(p, c)| *p == plugin && c.id == id).map(|(_, c)| c.clone()) else { return };
                 this.plugin_commands = cmds;
@@ -183,7 +183,7 @@ impl MailApp {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let (actions, problems) = cx
                 .background_executor()
-                .spawn(async move { host.lock().unwrap().run_command(&plugin, &command.id, choice.as_deref(), Some(&wit)) })
+                .spawn(async move { host.locked().run_command(&plugin, &command.id, choice.as_deref(), Some(&wit)) })
                 .await;
             this.update(cx, |this, cx| this.command_actions(&account, message, targets, actions, problems, cx)).ok();
         })

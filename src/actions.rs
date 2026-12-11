@@ -263,6 +263,7 @@ impl MailApp {
         let mids: HashSet<String> = items.iter().filter_map(|e| e.message_id.clone()).collect();
         set_flag(&mut self.envelopes, &keys, &mids, star, on);
         let n = items.len();
+        let total = n;
         let what = match (star, on) {
             (true, true) => "Starred",
             (true, false) => "Removed the star from",
@@ -278,8 +279,9 @@ impl MailApp {
         let mut sessions: std::collections::HashMap<String, SharedSession> = Default::default();
         for e in &items {
             let a = self.account_of(e).to_string();
-            let Some(s) = self.session_of(&a) else { return };
-            sessions.insert(a, s);
+            if let Some(s) = self.session_of(&a) {
+                sessions.insert(a, s);
+            }
         }
         let accounts: Vec<String> = items.iter().map(|e| self.account_of(e).to_string()).collect();
         let store = self.store.clone();
@@ -294,34 +296,65 @@ impl MailApp {
             if star { e.starred = on } else { e.important = on }
         }
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result = cx
+            // Each folder is its own STORE: one refusing leaves the others
+            // changed, so only its messages go back, and the cache keeps
+            // up with what Gmail did.
+            let (failed, problem, cache_problem) = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut by_box: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
-                    for (e, a) in changed.iter().zip(&accounts) {
-                        by_box.entry((a.clone(), e.mailbox.clone())).or_default().push(e.id.clone());
+                    let mut by_box: std::collections::BTreeMap<(String, String), Vec<usize>> = Default::default();
+                    for (i, (e, a)) in changed.iter().zip(&accounts).enumerate() {
+                        by_box.entry((a.clone(), e.mailbox.clone())).or_default().push(i);
                     }
-                    for ((account, mailbox), ids) in &by_box {
-                        sessions[account].lock().unwrap().store_op(mailbox, ids, op)?;
-                    }
-                    if let Some(store) = store {
-                        let store = store.lock().unwrap();
-                        for (e, a) in changed.iter().zip(&accounts) {
-                            store.set_flags(a, e)?;
+                    let mut failed: Vec<usize> = Vec::new();
+                    let mut problem: Option<String> = None;
+                    for ((account, mailbox), rows) in &by_box {
+                        let ids: Vec<String> = rows.iter().map(|&i| changed[i].id.clone()).collect();
+                        let done = match sessions.get(account) {
+                            Some(s) => s.locked().store_op(mailbox, &ids, op).map_err(|e| format!("Gmail refused the change: {e:#}")),
+                            None => Err(format!("{account} isn't connected")),
+                        };
+                        if let Err(e) = done {
+                            failed.extend(rows);
+                            problem.get_or_insert(e);
                         }
                     }
-                    anyhow::Ok(())
+                    let mut cache_problem = None;
+                    if let Some(store) = store {
+                        let store = store.locked();
+                        for (i, (e, a)) in changed.iter().zip(&accounts).enumerate() {
+                            if !failed.contains(&i) {
+                                if let Err(err) = store.set_flags(a, e) {
+                                    cache_problem.get_or_insert(format!("{err:#}"));
+                                }
+                            }
+                        }
+                    }
+                    let failed: Vec<Envelope> = failed.into_iter().map(|i| changed[i].clone()).collect();
+                    (failed, problem, cache_problem)
                 })
                 .await;
-            if let Err(err) = result {
-                this.update(cx, |this, cx| {
-                    set_flag(&mut this.envelopes, &keys, &mids, star, !on);
-                    this.status = format!("Gmail refused the change: {err:#}").into();
-                    this.status_is_error = true;
-                    cx.notify();
-                })
-                .ok();
+            if let Some(err) = cache_problem {
+                crate::errlog::record("", &format!("Could not save the change in the cache: {err}"));
             }
+            if failed.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let keys: HashSet<(String, String)> = failed.iter().map(|e| e.key()).collect();
+                let mids: HashSet<String> = failed.iter().filter_map(|e| e.message_id.clone()).collect();
+                set_flag(&mut this.envelopes, &keys, &mids, star, !on);
+                let n = failed.len();
+                let what = problem.unwrap_or_default();
+                this.status = if n == total {
+                    what.into()
+                } else {
+                    format!("{n} of {total} weren't changed. {what}").into()
+                };
+                this.status_is_error = true;
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -346,7 +379,7 @@ impl MailApp {
         let count = self
             .store
             .as_ref()
-            .and_then(|s| s.lock().unwrap().uids_from(&*acct, ALL_MAIL, &email).ok())
+            .and_then(|s| s.locked().uids_from(&*acct, ALL_MAIL, &email).ok())
             .map(|v| v.len() as u64)
             .unwrap_or(0);
         // Their mail leaves this view right away where the decision moves it.

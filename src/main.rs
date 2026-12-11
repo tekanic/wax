@@ -18,6 +18,7 @@ mod commands;
 mod config_watch;
 mod conversation;
 mod files;
+mod folders;
 mod formatting;
 mod html_view;
 mod identity;
@@ -296,6 +297,22 @@ fn action_button(id: impl Into<ElementId>, label: impl Into<SharedString>, prima
 type SharedSession = Arc<Mutex<Session>>;
 type SharedStore = Arc<Mutex<Store>>;
 
+/// `lock()` that survives a poisoned mutex. A panic in one background task
+/// poisons every lock it held; with `lock().unwrap()` each later use of the
+/// IMAP session, the cache or the plugin host then panicked too, taking the
+/// app down. The data behind these locks stays usable: a session cut off
+/// mid-command knows it's out of step and reconnects, and SQLite rolls back
+/// an unfinished transaction.
+pub trait Locked<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for Mutex<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 struct MailApp {
     /// The account on screen ("" until one is added).
     account: Arc<str>,
@@ -405,6 +422,12 @@ struct MailApp {
     config_seen: config_watch::Seen,
     /// WebAssembly plugins (None until they've loaded).
     wasm: Option<Arc<Mutex<wasm_host::Host>>>,
+    /// The plugins as last seen, for the UI thread: background runs hold
+    /// `wasm`'s lock across IMAP fetches, so the UI never waits on it.
+    plugin_rows: std::cell::RefCell<Vec<wasm_host::PluginRow>>,
+    /// Counts folder opens, so a slow fetch that finishes after a newer
+    /// one (open A, then B, then A again) doesn't replace its result.
+    open_gen: u64,
     warnings: std::collections::HashMap<(String, String), Vec<String>>,
     opened_checks: std::collections::HashSet<(String, String)>,
     scan: Option<plugin_checks::Scan>,
@@ -547,6 +570,8 @@ impl MailApp {
             label_counts: Default::default(),
             config_seen: Default::default(),
             wasm: None,
+            plugin_rows: Default::default(),
+            open_gen: 0,
             settings: settings::Settings::default(),
             signatures: Vec::new(),
             identities: Vec::new(),
@@ -567,17 +592,20 @@ impl MailApp {
             _subscriptions: vec![subscription, pending, appearance, moved],
         };
         if let Some(store) = &app.store {
-            let moved = files::migrate_from_db(&store.lock().unwrap());
+            let moved = files::migrate_from_db(&store.locked());
             if moved > 0 {
                 app.status = format!("Moved {moved} signature(s) to {}", files::signatures_dir().display()).into();
             }
         }
         app.settings = settings::Settings::load();
+        for p in files::settings_problems() {
+            errlog::record("", &p);
+        }
         for p in theme::reload() {
             errlog::record("", &p);
         }
         app.use_theme(true, cx);
-        let cached = app.store.as_ref().map(|s| s.lock().unwrap().cached_accounts()).unwrap_or_default();
+        let cached = app.store.as_ref().map(|s| s.locked().cached_accounts()).unwrap_or_default();
         accounts::migrate(&app.settings, &cached);
         app.accounts = accounts::load();
         app.signatures = files::load_signatures();
@@ -603,7 +631,7 @@ impl MailApp {
             }
         }
         // An empty autosave isn't worth reopening.
-        let unsent = app.store.as_ref().and_then(|s| s.lock().unwrap().load_snapshot()).filter(|d| !d.is_blank() && !demo::on());
+        let unsent = app.store.as_ref().and_then(|s| s.locked().load_snapshot()).filter(|d| !d.is_blank() && !demo::on());
         if let Some(draft) = unsent {
             app.open_composer(draft, window, cx);
             app.status = "Restored the message you were writing".into();
@@ -648,7 +676,7 @@ impl MailApp {
     fn load_from_cache(&mut self, cx: &mut Context<Self>) {
         let acct = self.account.clone();
         let Some(store) = self.store.clone() else { return };
-        let store = store.lock().unwrap();
+        let store = store.locked();
         let names = store.mailboxes(&*acct).unwrap_or_default();
         if names.is_empty() {
             return;
@@ -721,7 +749,7 @@ impl MailApp {
                     let fresh = session.envelopes(&target, PAGE_SIZE)?;
                     let list = match &store {
                         Some(store) => {
-                            let mut store = store.lock().unwrap();
+                            let mut store = store.locked();
                             store.save_mailboxes(&*acct, &names)?;
                             store.save_envelopes(&*acct, &target, &fresh)?;
                             store.envelopes(&*acct, &target, PAGE_SIZE)?
@@ -737,24 +765,29 @@ impl MailApp {
                     this.connect_attempts = 0;
                     this.session = Some(Arc::new(Mutex::new(session)));
                     this.online = true;
+                    let viewing = this.active().map(|m| m.name.to_string());
+                    let moved_on = this.unified || viewing.as_deref().is_some_and(|v| v != target);
+                    let show = if moved_on { viewing.unwrap_or_else(|| target.clone()) } else { target.clone() };
                     this.mailboxes = items;
                     this.active_mailbox = this
                         .mailboxes
                         .iter()
-                        .position(|m| m.name.as_ref() == target)
+                        .position(|m| m.name.as_ref() == show)
                         .unwrap_or(0);
                     log_timing("main connection + refresh", started);
                     this.start_sync(cx);
                     this.refresh_folders(cx);
                     this.status = acct.to_string().into();
                     this.status_is_error = false;
-                    if this.query.is_empty() {
-                        let list = this.apply_rules_to_inbox(list, cx);
-                        this.set_envelopes(list, cx);
-                    } else {
+                    if !this.query.is_empty() {
                         // A search typed while connecting: ask Gmail now.
                         let query = this.query.clone();
                         this.search_servers(query, cx);
+                    } else if !moved_on {
+                        let list = this.apply_rules_to_inbox(list, cx);
+                        this.set_envelopes(list, cx);
+                    } else if !this.unified {
+                        this.refresh_open_folder(cx);
                     }
                 }
                 Err(err) => {
@@ -849,7 +882,7 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let store = store.lock().unwrap();
+                    let store = store.locked();
                     let mut all: Vec<Envelope> = Vec::new();
                     for (acct, folder) in &local_scope {
                         all.extend(store.search_in(acct, *folder, &q, PAGE_SIZE * 2).unwrap_or_default());
@@ -905,9 +938,9 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let hits = session.lock().unwrap().search(&mailbox, &q, SERVER_SEARCH_LIMIT)?;
+                    let hits = session.locked().search(&mailbox, &q, SERVER_SEARCH_LIMIT)?;
                     let Some(store) = store else { return anyhow::Ok(hits) };
-                    let mut store = store.lock().unwrap();
+                    let mut store = store.locked();
                     store.upsert_envelopes(&a, &hits)?;
                     // Pick up previews/bodies already cached for these messages.
                     anyhow::Ok(hits.into_iter().map(|h| store.lookup(&a, &h.mailbox, &h.id).unwrap_or(h)).collect::<Vec<_>>())
@@ -1127,7 +1160,7 @@ impl MailApp {
             let t = token.clone();
             let found = cx
                 .background_executor()
-                .spawn(async move { store.lock().unwrap().suggest_contacts(&*acct, &t, 6).unwrap_or_default() })
+                .spawn(async move { store.locked().suggest_contacts(&*acct, &t, 6).unwrap_or_default() })
                 .await;
             this.update(cx, |this, cx| {
                 let Some(c) = &mut this.composer else { return };
@@ -1193,14 +1226,14 @@ impl MailApp {
         let (Some(c), Some(store)) = (&self.composer, self.store.clone()) else { return };
         let draft = c.draft(cx);
         cx.background_executor()
-            .spawn(async move { store.lock().unwrap().save_snapshot(Some(&draft)).ok() })
+            .spawn(async move { store.locked().save_snapshot(Some(&draft)).ok() })
             .detach();
     }
 
     fn clear_snapshot(&self, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else { return };
         cx.background_executor()
-            .spawn(async move { store.lock().unwrap().save_snapshot(None).ok() })
+            .spawn(async move { store.locked().save_snapshot(None).ok() })
             .detach();
     }
 
@@ -1239,7 +1272,22 @@ impl MailApp {
         true
     }
 
+    /// True (and says so) while a message is in its undo window or being
+    /// sent: opening another composer then could replace the one sending.
+    fn busy_sending(&mut self, cx: &mut Context<Self>) -> bool {
+        let busy = self.pending_send.is_some() || self.after_send == Some(AfterSend::Sending);
+        if busy {
+            self.status = "Wait for the message you're sending, or undo it first".into();
+            self.status_is_error = false;
+            cx.notify();
+        }
+        busy
+    }
+
     fn compose(&mut self, _: &Compose, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy_sending(cx) {
+            return;
+        }
         if self.composer.is_some() || self.opening_compose {
             self.show_compose_window(cx);
             return;
@@ -1250,6 +1298,9 @@ impl MailApp {
 
     /// Reply, reply all or forward the selected message.
     fn respond(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy_sending(cx) {
+            return;
+        }
         if self.composer.is_some() || self.opening_compose {
             self.status = "Finish or close the message you're writing first".into();
             self.status_is_error = false;
@@ -1265,7 +1316,7 @@ impl MailApp {
         cx.spawn_in(window, async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
             let result = cx
                 .background_executor()
-                .spawn(async move { session.lock().unwrap().original(&mailbox, &id) })
+                .spawn(async move { session.locked().original(&mailbox, &id) })
                 .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(orig) => {
@@ -1298,6 +1349,9 @@ impl MailApp {
         if self.active().map(|m| m.name.as_ref()) != Some(mail::DRAFTS) {
             return;
         }
+        if self.busy_sending(cx) {
+            return;
+        }
         if self.composer.is_some() || self.opening_compose {
             self.show_compose_window(cx);
             return;
@@ -1309,11 +1363,12 @@ impl MailApp {
             let (mb, i) = (mailbox.clone(), id.clone());
             let result = cx
                 .background_executor()
-                .spawn(async move { session.lock().unwrap().original(&mb, &i) })
+                .spawn(async move { session.locked().original(&mb, &i) })
                 .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(orig) => {
-                    let d = this.with_defaults(compose::from_server_draft(&orig, &mailbox, &id));
+                    let mut d = this.with_defaults(compose::from_server_draft(&orig, &mailbox, &id));
+                    compose::restore_saved_settings(&mut d, &orig);
                     this.open_composer(d, window, cx)
                 }
                 Err(err) => {
@@ -1344,6 +1399,7 @@ impl MailApp {
         }
         let (acct, session) = self.draft_session(&draft, acct);
         let Some(session) = session else {
+            self.save_snapshot_for(&draft, cx);
             self.status = "Offline: the draft stays on this Mac until you reconnect".into();
             return;
         };
@@ -1355,14 +1411,17 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some(store) = &store {
+                        store.locked().save_snapshot(Some(&draft))?;
+                    }
                     let (raw, _) = compose::build_message(&draft, &*acct, false, None)?;
-                    let mut session = session.lock().unwrap();
+                    let mut session = session.locked();
                     session.save_draft(raw)?;
                     if let Some((mb, id)) = &draft.server_draft {
                         session.delete_message(mb, id).ok();
                     }
                     if let Some(store) = store {
-                        store.lock().unwrap().save_snapshot(None)?;
+                        store.locked().save_snapshot(None)?;
                     }
                     anyhow::Ok(())
                 })
@@ -1421,13 +1480,14 @@ impl MailApp {
         self.status = "Saving draft…".into();
         self.status_is_error = false;
         cx.notify();
+        let saved_with = session.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let replaced = old.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let (raw, _) = compose::build_message(&draft, &*acct, false, None)?;
-                    let mut session = session.lock().unwrap();
+                    let mut session = session.locked();
                     let uid = session.save_draft(raw)?;
                     if let Some((mb, id)) = &replaced {
                         session.delete_message(mb, id).ok();
@@ -1439,10 +1499,21 @@ impl MailApp {
                 this.saving_draft = false;
                 match result {
                     Ok(uid) => {
-                        if let Some(c) = &mut this.composer {
-                            if c.server_draft == old {
+                        match &mut this.composer {
+                            Some(c) if c.server_draft == old => {
                                 c.server_draft = (!uid.is_empty()).then(|| (mail::DRAFTS.to_string(), uid));
                             }
+                            // The message was closed, sent or discarded (or
+                            // another one opened) while this copy was being
+                            // saved. Whatever ended it has already dealt with
+                            // the draft, and nothing points at this copy, so
+                            // it would stay in Drafts as a duplicate.
+                            _ if !uid.is_empty() => {
+                                cx.background_executor()
+                                    .spawn(async move { saved_with.locked().delete_message(mail::DRAFTS, &uid).ok() })
+                                    .detach();
+                            }
+                            _ => {}
                         }
                         this.save_snapshot_now(cx);
                         this.status = format!("Draft saved to Gmail at {}", chrono::Local::now().format("%-I:%M %p")).into();
@@ -1464,11 +1535,21 @@ impl MailApp {
         self.clear_snapshot(cx);
         self.status = "Draft discarded".into();
         self.status_is_error = false;
-        if let (Some((mb, id)), Some(session)) = (draft.server_draft, self.session.clone()) {
-            cx.background_executor()
-                .spawn(async move { session.lock().unwrap().delete_message(&mb, &id).ok() })
-                .detach();
-        }
+        let Some((mb, id)) = draft.server_draft else { return };
+        let here = draft.account.is_empty() || *draft.account == *self.account;
+        let session = if here { self.session.clone() } else { None };
+        let acct = draft.account;
+        cx.background_executor()
+            .spawn(async move {
+                let session = match session {
+                    Some(s) => s,
+                    None if here => return None,
+                    None => Arc::new(Mutex::new(Session::connect(&acct).ok()?)),
+                };
+                let deleted = session.locked().delete_message(&mb, &id).ok();
+                deleted
+            })
+            .detach();
     }
 
     /// ⌘⏎: check, then hold the message for the undo window before sending.
@@ -1671,7 +1752,7 @@ impl MailApp {
         let Some(store) = self.store.clone() else { return };
         let draft = draft.clone();
         cx.background_executor()
-            .spawn(async move { store.lock().unwrap().save_snapshot(Some(&draft)).ok() })
+            .spawn(async move { store.locked().save_snapshot(Some(&draft)).ok() })
             .detach();
     }
 
@@ -1691,7 +1772,8 @@ impl MailApp {
         let draft = pending.draft;
         // Sent through the account it was written in.
         let acct: Arc<str> = if draft.account.is_empty() { acct } else { draft.account.as_str().into() };
-        let session = if acct == self.account { self.session.clone() } else { None };
+        let here = acct == self.account;
+        let session = if here { self.session.clone() } else { None };
         let draft = self.with_sender(draft, &acct);
         self.after_send = Some(AfterSend::Sending);
         self.focus.focus(window, cx);
@@ -1708,11 +1790,20 @@ impl MailApp {
                     let (raw, _) = compose::build_message(&d, &*acct, true, sig.as_ref())?;
                     mail::send_raw(&*acct, raw, &compose::envelope_recipients(&d)?)?;
                     // Sent: the Gmail draft it came from and the autosave go.
-                    if let (Some((mb, id)), Some(session)) = (&d.server_draft, session) {
-                        session.lock().unwrap().delete_message(mb, id).ok();
+                    // A draft from another account is deleted there, on a
+                    // connection of its own.
+                    if let Some((mb, id)) = &d.server_draft {
+                        let session = match session {
+                            Some(s) => Some(s),
+                            None if !here => Session::connect(&acct).ok().map(|s| Arc::new(Mutex::new(s))),
+                            None => None,
+                        };
+                        if let Some(session) = session {
+                            session.locked().delete_message(mb, id).ok();
+                        }
                     }
                     if let Some(store) = store {
-                        store.lock().unwrap().save_snapshot(None).ok();
+                        store.locked().save_snapshot(None).ok();
                     }
                     anyhow::Ok(())
                 })
@@ -1753,6 +1844,16 @@ impl MailApp {
     fn undo_send(&mut self, _: &UndoSend, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping the pending task cancels the send.
         let Some(pending) = self.pending_send.take() else {
+            if let Some(after) = self.after_send {
+                self.status = match after {
+                    AfterSend::Sending => "Too late to undo: it's already on its way",
+                    AfterSend::Sent => "Too late to undo: it's already sent",
+                }
+                .into();
+                self.status_is_error = false;
+                cx.notify();
+                return;
+            }
             // Otherwise undo the newest Sweep decision or archive/delete.
             let sweep_newer = match (self.pending_sweep.last(), self.pending_bulk.last()) {
                 (Some(s), Some(b)) => s.deadline >= b.deadline,
@@ -1980,7 +2081,7 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut s = session.lock().unwrap();
+                    let mut s = session.locked();
                     let names = s.mailboxes()?;
                     let mut counts = std::collections::HashMap::new();
                     // The big catch-alls are left out: their totals are noise.
@@ -2168,7 +2269,7 @@ impl MailApp {
                         by_box.entry((a.clone(), e.mailbox.clone())).or_default().push(e.id.clone());
                     }
                     for ((account, mailbox), ids) in &by_box {
-                        let mut s = sessions[account].lock().unwrap();
+                        let mut s = sessions[account].locked();
                         if kind == BulkKind::Purge {
                             s.purge(mailbox, ids)?;
                         } else {
@@ -2180,7 +2281,7 @@ impl MailApp {
                         for (e, a) in work.iter().zip(&accounts) {
                             per.entry(a.clone()).or_default().push((e.mailbox.clone(), e.id.clone(), e.message_id.clone()));
                         }
-                        let store = store.lock().unwrap();
+                        let store = store.locked();
                         for (account, keys) in &per {
                             store.remove_envelopes(account, keys, kind == BulkKind::Delete)?;
                         }
@@ -2285,7 +2386,7 @@ impl MailApp {
                 let (mb, fetch_id) = (mailbox.clone(), id.clone());
                 let result = cx
                     .background_executor()
-                    .spawn(async move { session.lock().unwrap().body(&mb, &fetch_id) })
+                    .spawn(async move { session.locked().body(&mb, &fetch_id) })
                     .await;
                 let Ok((text, html, files)) = result else { continue };
                 if this.update(cx, |this, cx| this.apply_body(&account, &mailbox, &id, text, html, files, cx)).is_err() {
@@ -2394,7 +2495,7 @@ impl MailApp {
                 (mailbox.to_string(), id.to_string(), text.clone(), html.clone(), preview.clone(), files.clone());
             cx.background_executor()
                 .spawn(async move {
-                    store.lock().unwrap().save_body(&*acct, &mb, &id, &body, h.as_deref(), &pv, &f).ok();
+                    store.locked().save_body(&*acct, &mb, &id, &body, h.as_deref(), &pv, &f).ok();
                 })
                 .detach();
         }
@@ -2436,7 +2537,7 @@ impl MailApp {
             let cached = self
                 .store
                 .as_ref()
-                .and_then(|s| s.lock().unwrap().envelopes(&*acct, &item.name, PAGE_SIZE).ok())
+                .and_then(|s| s.locked().envelopes(&*acct, &item.name, PAGE_SIZE).ok())
                 .unwrap_or_default();
             self.selected = 0;
             self.envelopes.clear();
@@ -2450,15 +2551,18 @@ impl MailApp {
         // Then refresh from the server.
         let Some(session) = self.session.clone() else { return };
         let store = self.store.clone();
+        let opened_in = acct.clone();
+        self.open_gen += 1;
+        let generation = self.open_gen;
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mailbox = item.name.to_string();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let fresh = session.lock().unwrap().envelopes(&mailbox, PAGE_SIZE)?;
+                    let fresh = session.locked().envelopes(&mailbox, PAGE_SIZE)?;
                     match store {
                         Some(store) => {
-                            let mut store = store.lock().unwrap();
+                            let mut store = store.locked();
                             store.save_envelopes(&*acct, &mailbox, &fresh)?;
                             store.envelopes(&*acct, &mailbox, PAGE_SIZE)
                         }
@@ -2467,8 +2571,11 @@ impl MailApp {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.active().map(|m| &m.name) != Some(&item.name) || !this.query.is_empty() {
+                if this.unified || this.account != opened_in || this.active().map(|m| &m.name) != Some(&item.name) || !this.query.is_empty() {
                     return; // user moved on
+                }
+                if this.open_gen != generation {
+                    return; // a newer open of this folder will answer
                 }
                 match result {
                     Ok(list) => {
@@ -2503,7 +2610,7 @@ impl MailApp {
             let (mb, fetch_id) = (mailbox.clone(), id.clone());
             let result = cx
                 .background_executor()
-                .spawn(async move { session.lock().unwrap().body(&mb, &fetch_id) })
+                .spawn(async move { session.locked().body(&mb, &fetch_id) })
                 .await;
             this.update(cx, |this, cx| match result {
                 Ok((text, html, files)) => this.apply_body(&account, &mailbox, &id, text, html, files, cx),
@@ -2555,7 +2662,7 @@ impl MailApp {
                     let cached = |store: &Option<SharedStore>| {
                         store
                             .as_ref()
-                            .map(|s| s.lock().unwrap().envelopes_before(&*acct, &mailbox, oldest_ts, PAGE_SIZE))
+                            .map(|s| s.locked().envelopes_before(&*acct, &mailbox, oldest_ts, PAGE_SIZE))
                             .transpose()
                             .map(Option::unwrap_or_default)
                     };
@@ -2564,11 +2671,11 @@ impl MailApp {
                         return anyhow::Ok((older, true));
                     }
                     let Some(session) = session else { return anyhow::Ok((older, false)) };
-                    let fresh = session.lock().unwrap().envelopes_page(&mailbox, page, PAGE_SIZE)?;
+                    let fresh = session.locked().envelopes_page(&mailbox, page, PAGE_SIZE)?;
                     let more = fresh.len() >= PAGE_SIZE as usize;
                     match &store {
                         Some(s) => {
-                            s.lock().unwrap().upsert_envelopes(&*acct, &fresh)?;
+                            s.locked().upsert_envelopes(&*acct, &fresh)?;
                             Ok((cached(&store)?, more))
                         }
                         None => Ok((fresh.into_iter().filter(|e| e.ts < oldest_ts).collect(), more)),
@@ -2643,7 +2750,7 @@ impl MailApp {
                     let acct = a;
                     let mut session = Session::connect(&*acct)?;
                     let status = session.mailbox_status(ALL_MAIL)?;
-                    let store = st.lock().unwrap();
+                    let store = st.locked();
                     let (low, high) = match store.sync_state(&*acct, ALL_MAIL) {
                         Some((validity, low, high)) if validity == status.uid_validity => (low, high),
                         Some(_) => {
@@ -2668,8 +2775,8 @@ impl MailApp {
             let batch = |lo: u64, hi: u64, new_low: u64, new_high: u64| {
                 let (session, store, acct) = (session.clone(), store.clone(), acct.clone());
                 async move {
-                    let list = session.lock().unwrap().headers_in_range(ALL_MAIL, lo, hi)?;
-                    let store = store.lock().unwrap();
+                    let list = session.locked().headers_in_range(ALL_MAIL, lo, hi)?;
+                    let store = store.locked();
                     store_upsert(&store, &acct, &list)?;
                     store.set_sync_state(&*acct, ALL_MAIL, status.uid_validity, new_low, new_high)?;
                     anyhow::Ok(store.count(&*acct, ALL_MAIL)?)
@@ -2693,17 +2800,18 @@ impl MailApp {
                 let synced = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut session = session.lock().unwrap();
+                        let mut session = session.locked();
                         let st = session.mailbox_status(SENT)?;
                         let key = "contacts:[Gmail]/Sent Mail";
-                        let store = store.lock().unwrap();
-                        let mut done = match store.sync_state(&*acct, key) {
+                        let synced = store.locked().sync_state(&*acct, key);
+                        let mut done = match synced {
                             Some((v, _, high)) if v == st.uid_validity => high,
                             _ => 0,
                         };
                         while done + 1 < st.uid_next {
                             let hi = (done + SYNC_WINDOW).min(st.uid_next - 1);
                             let people = session.recipients_in_range(SENT, done + 1, hi)?;
+                            let store = store.locked();
                             store.add_sent_contacts(&*acct, &people)?;
                             store.set_sync_state(&*acct, key, st.uid_validity, 1, hi)?;
                             done = hi;
@@ -2733,7 +2841,7 @@ impl MailApp {
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             }
-            let total = store.lock().unwrap().count(&*acct, ALL_MAIL).unwrap_or(0);
+            let total = store.locked().count(&*acct, ALL_MAIL).unwrap_or(0);
             note(&this, cx, format!("All Mail synced: {total} messages"));
         })
         .detach();
@@ -2761,9 +2869,9 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    session.lock().unwrap().set_seen(&mb, &i, !unread)?;
+                    session.locked().set_seen(&mb, &i, !unread)?;
                     if let Some(store) = store {
-                        store.lock().unwrap().set_unread(&a, &mb, &i, mid.as_deref(), unread)?;
+                        store.locked().set_unread(&a, &mb, &i, mid.as_deref(), unread)?;
                     }
                     anyhow::Ok(())
                 })
@@ -3452,12 +3560,12 @@ impl MailApp {
                 .background_executor()
                 .spawn(async move {
                     let n = if to_trash {
-                        session.lock().unwrap().trash_all(&mb)? as u64
+                        session.locked().trash_all(&mb)? as u64
                     } else {
-                        session.lock().unwrap().empty_folder(&mb)?
+                        session.locked().empty_folder(&mb)?
                     };
                     if let Some(store) = store {
-                        let store = store.lock().unwrap();
+                        let store = store.locked();
                         store.reset_mailbox(&a, &mb)?;
                         if to_trash {
                             // Trash's cache is stale now; it's read fresh next time.
@@ -4131,32 +4239,32 @@ fn main() {
             let session: SharedSession = Arc::new(Mutex::new(Session::connect(&*acct)?));
             let store: SharedStore = Arc::new(Mutex::new(Store::open()?));
             let label = sweep::RECORDS;
-            let had_label = session.lock().unwrap().mailboxes()?.iter().any(|m| m.eq_ignore_ascii_case(label));
-            let inbox_before = session.lock().unwrap().uids_from("INBOX", &email)?;
+            let had_label = session.locked().mailboxes()?.iter().any(|m| m.eq_ignore_ascii_case(label));
+            let inbox_before = session.locked().uids_from("INBOX", &email)?;
             let mids: Vec<String> = {
-                let list = session.lock().unwrap().envelopes("INBOX", 200)?;
+                let list = session.locked().envelopes("INBOX", 200)?;
                 list.into_iter().filter(|e| inbox_before.contains(&e.id)).filter_map(|e| e.message_id).collect()
             };
             println!("{email}: {} in Inbox ({} Message-IDs), label existed: {had_label}", inbox_before.len(), mids.len());
             let n = sweep::apply_sender(&session, &store, &acct, &email, label)?;
-            let in_label = session.lock().unwrap().uids_from(label, &email)?;
-            let inbox_after = session.lock().unwrap().uids_from("INBOX", &email)?;
+            let in_label = session.locked().uids_from(label, &email)?;
+            let inbox_after = session.locked().uids_from("INBOX", &email)?;
             println!("filed {n}: {} now labelled {label}, {} left in Inbox", in_label.len(), inbox_after.len());
             // Put it all back.
-            session.lock().unwrap().move_ids(label, ALL_MAIL, &in_label)?;
+            session.locked().move_ids(label, ALL_MAIL, &in_label)?;
             for mid in &mids {
                 // Bind first: an `if let` on a lock() would hold the guard
                 // through the block and deadlock on the next lock().
-                let found = session.lock().unwrap().find_by_message_id(ALL_MAIL, mid)?;
+                let found = session.locked().find_by_message_id(ALL_MAIL, mid)?;
                 if let Some(uid) = found {
-                    session.lock().unwrap().move_ids(ALL_MAIL, "INBOX", &[uid])?;
+                    session.locked().move_ids(ALL_MAIL, "INBOX", &[uid])?;
                 }
             }
-            let restored = session.lock().unwrap().uids_from("INBOX", &email)?;
-            let still_labelled = session.lock().unwrap().uids_from(label, &email)?;
+            let restored = session.locked().uids_from("INBOX", &email)?;
+            let still_labelled = session.locked().uids_from(label, &email)?;
             println!("restored: {} in Inbox, {} still labelled", restored.len(), still_labelled.len());
-            if !had_label && session.lock().unwrap().uids_from(label, "@")?.is_empty() {
-                session.lock().unwrap().delete_mailbox(label)?;
+            if !had_label && session.locked().mailbox_status(label)?.exists == 0 {
+                session.locked().delete_mailbox(label)?;
                 println!("removed the {label} label the test created");
             }
             Ok(())

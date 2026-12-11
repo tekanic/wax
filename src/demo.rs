@@ -462,7 +462,7 @@ impl MailApp {
         self.loading = false;
         self.status = SharedString::default();
         if let Some(store) = &self.store {
-            let store = store.lock().unwrap();
+            let store = store.locked();
             for m in &self.mailboxes {
                 let list = store.envelopes(&self.account, &m.name, 10_000).unwrap_or_default();
                 let unread = list.iter().filter(|e| e.unread).count() as u64;

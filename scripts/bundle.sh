@@ -5,6 +5,10 @@
 set -e
 cd "$(dirname "$0")/.."
 profile=${1:-debug}
+case $profile in
+  debug|release) ;;
+  *) echo "usage: scripts/bundle.sh [debug|release]" >&2; exit 2 ;;
+esac
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/$profile/Wax.app
 rm -rf $app

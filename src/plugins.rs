@@ -189,13 +189,25 @@ pub fn apply_actions(session: &SharedSession, mailbox: &str, id: &str, actions: 
     let mut ordered: Vec<&A> = actions.iter().collect();
     ordered.sort_by_key(|a| rank(a));
     for a in ordered {
-        let mut s = session.lock().unwrap();
+        if let A::AddLabel(l) | A::RemoveLabel(l) = a {
+            if !plugin_label_ok(l) {
+                notes.push(format!("refused the label {:?}: plugins can't use system folders", l.escape_debug().to_string()));
+                continue;
+            }
+        }
+        if let A::MoveTo(l) = a {
+            if !l.eq_ignore_ascii_case(mail::SPAM) && !plugin_label_ok(l) {
+                notes.push(format!("refused a move to {:?}: plugins can't use system folders", l.escape_debug().to_string()));
+                continue;
+            }
+        }
+        let mut s = session.locked();
         match a {
             A::AddLabel(l) => {
                 s.ensure_mailbox(l)?;
                 s.copy_ids(mailbox, l, &ids)?;
             }
-            A::RemoveLabel(l) => s.store_op(mailbox, &ids, &format!("-X-GM-LABELS ({})", mail::imap_quote(l)))?,
+            A::RemoveLabel(l) => s.store_op(mailbox, &ids, &format!("-X-GM-LABELS ({})", mail::imap_mailbox(l)))?,
             A::MarkRead(on) => s.store_op(mailbox, &ids, if *on { "+FLAGS.SILENT (\\Seen)" } else { "-FLAGS.SILENT (\\Seen)" })?,
             A::Star(on) => s.store_op(mailbox, &ids, if *on { "+FLAGS.SILENT (\\Flagged)" } else { "-FLAGS.SILENT (\\Flagged)" })?,
             A::MoveTo(l) if !moved && l.eq_ignore_ascii_case(mail::SPAM) => {
@@ -223,6 +235,18 @@ pub fn apply_actions(session: &SharedSession, mailbox: &str, id: &str, actions: 
     Ok((moved, notes))
 }
 
+/// Whether a plugin may add or move mail to `label`: a label of your own,
+/// never the Inbox or one of Gmail's system folders (Trash, Sent, ...).
+pub fn plugin_label_ok(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    !lower.is_empty()
+        && !label.chars().any(char::is_control)
+        && lower != "inbox"
+        && !lower.starts_with('\\')
+        && !lower.starts_with("[gmail]")
+        && !lower.starts_with("[google mail]")
+}
+
 /// Whether a plugin's actions take the message out of the Inbox.
 fn leaves_inbox(actions: &[wasm_host::Action]) -> bool {
     actions.iter().any(|a| matches!(a, wasm_host::Action::MoveTo(_) | wasm_host::Action::Archive))
@@ -235,7 +259,7 @@ impl MailApp {
     pub fn plugin_arrivals(&mut self, account: &str, kept: Vec<Envelope>, cx: &mut Context<Self>) {
         let inbox: Vec<Envelope> = kept.iter().filter(|e| e.mailbox.eq_ignore_ascii_case(mail::INBOX)).cloned().collect();
         let loading = self.wasm.is_none();
-        let none_running = self.wasm.as_ref().is_some_and(|h| !h.lock().unwrap().plugins.iter().any(|p| p.running()));
+        let none_running = self.wasm.is_some() && !self.plugin_rows().iter().any(|p| p.running);
         if inbox.is_empty() || none_running {
             return self.show_arrivals(account, kept, cx);
         }
@@ -243,6 +267,7 @@ impl MailApp {
         let active = *self.account == *account;
         let session = if active { self.preview_session.clone().or_else(|| self.session.clone()) } else { None };
         let arrival = wasm_host::Arrival {
+            account: account.to_string(),
             mine,
             batch: kept.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect(),
             batch_mids: kept.iter().filter_map(|e| e.message_id.clone()).collect(),
@@ -274,7 +299,7 @@ impl MailApp {
                 .spawn(async move {
                     let mut problems = Vec::new();
                     let mut work = Vec::new();
-                    let mut h = host.lock().unwrap();
+                    let mut h = host.locked();
                     h.arrival = arrival;
                     let checkers = h.running_checkers();
                     let mut warned = Vec::new();
@@ -297,7 +322,7 @@ impl MailApp {
                     h.arrival = Default::default();
                     drop(h);
                     if let Some(store) = &st {
-                        let store_now = store.lock().unwrap();
+                        let store_now = store.locked();
                         for (plugin, key, text) in &warned {
                             store_now.add_warning(&a, key, plugin, text).ok();
                         }
@@ -308,7 +333,7 @@ impl MailApp {
                         drop(store_now);
                         for (mailbox, id, actions) in &work {
                             if leaves_inbox(actions) {
-                                store.lock().unwrap().remove_envelope(&a, mailbox, id).ok();
+                                store.locked().remove_envelope(&a, mailbox, id).ok();
                             }
                         }
                     }
@@ -381,7 +406,17 @@ impl MailApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{same_side, to_wit, Act, Arrival, Facts, Plugin, SenderRules};
+    use super::{plugin_label_ok, same_side, to_wit, Act, Arrival, Facts, Plugin, SenderRules};
+
+    #[test]
+    fn plugins_cannot_label_into_system_folders() {
+        for ok in ["Receipts", "Work/Clients", "Lobby", "Inboxes of note"] {
+            assert!(plugin_label_ok(ok), "{ok}");
+        }
+        for bad in ["[Gmail]/Trash", "[gmail]/spam", "[Google Mail]/Bin", "INBOX", "inbox", "\\Important", "", "  ", "a\r\nb"] {
+            assert!(!plugin_label_ok(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn rules_file_inbox_mail() {

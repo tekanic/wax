@@ -107,6 +107,14 @@ impl MailApp {
         }
         if before.settings != now.settings {
             self.settings = crate::settings::Settings::load();
+            let problems = crate::files::settings_problems();
+            for p in &problems {
+                crate::errlog::record("", p);
+            }
+            if let Some(p) = problems.first() {
+                self.status = p.clone().into();
+                self.status_is_error = true;
+            }
             self.use_account_settings();
             self.use_theme(false, cx);
         }
