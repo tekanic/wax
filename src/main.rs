@@ -1483,11 +1483,21 @@ impl MailApp {
         self.clear_snapshot(cx);
         self.status = "Draft discarded".into();
         self.status_is_error = false;
-        if let (Some((mb, id)), Some(session)) = (draft.server_draft, self.session.clone()) {
-            cx.background_executor()
-                .spawn(async move { session.lock().unwrap().delete_message(&mb, &id).ok() })
-                .detach();
-        }
+        let Some((mb, id)) = draft.server_draft else { return };
+        let here = draft.account.is_empty() || *draft.account == *self.account;
+        let session = if here { self.session.clone() } else { None };
+        let acct = draft.account;
+        cx.background_executor()
+            .spawn(async move {
+                let session = match session {
+                    Some(s) => s,
+                    None if here => return None,
+                    None => Arc::new(Mutex::new(Session::connect(&acct).ok()?)),
+                };
+                let deleted = session.lock().unwrap().delete_message(&mb, &id).ok();
+                deleted
+            })
+            .detach();
     }
 
     /// ⌘⏎: check, then hold the message for the undo window before sending.
