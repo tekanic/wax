@@ -461,11 +461,15 @@ impl Session {
     }
 
     fn search_unstamped_once(&mut self, mailbox: &str, query: &str, count: u32) -> Result<Vec<Envelope>> {
-        let q = imap_quote(query.trim());
-        let responses = self.raw(&[
-            format!("EXAMINE {}", self.mbox(mailbox)),
-            format!("UID SEARCH X-GM-RAW {q}"),
-        ])?;
+        let query = query.trim();
+        // Gmail reads non-ASCII search text only as a UTF-8 literal.
+        let search = if query.is_ascii() {
+            format!("UID SEARCH X-GM-RAW {}", imap_quote(query))
+        } else {
+            let q = imap_literal(query).ok_or_else(|| anyhow!("search text can't have a line break"))?;
+            format!("UID SEARCH CHARSET UTF-8 X-GM-RAW {q}")
+        };
+        let responses = self.raw(&[format!("EXAMINE {}", self.mbox(mailbox)), search])?;
         let text = String::from_utf8_lossy(&responses);
         if std::env::var("GPUI_MAIL_DEBUG").is_ok() {
             eprintln!("--- search response ---\n{}", text.chars().take(1500).collect::<String>());
@@ -500,25 +504,57 @@ impl Session {
 
     fn raw_once(&mut self, commands: &[String]) -> Result<Vec<u8>> {
         use std::io::{Read, Write};
-        if let Some(bad) = commands.iter().find(|c| !one_line(c)) {
-            bail!("refused an IMAP command with a line break in it: {}", bad.escape_debug());
-        }
+        let Some(chunks) = wire_chunks(commands) else {
+            bail!("refused an IMAP command with a line break in it: {}", commands.join(" ").escape_debug());
+        };
         self.back_in_step()?;
         let imap = self.client.imap.as_mut().ok_or_else(|| anyhow!("not connected"))?;
         let stream = &mut imap.inner.stream;
-        let mut wire = Vec::new();
-        for (i, c) in commands.iter().enumerate() {
-            wire.extend_from_slice(format!("gm{i} {c}\r\n").as_bytes());
-        }
-        // Failing to send means nothing ran: safe to log in again and resend.
-        stream.write_all(&wire).and_then(|_| stream.flush()).map_err(|e| anyhow!("connection dropped before sending ({e})"))?;
-        self.out_of_step = true;
         let last = format!("gm{} ", commands.len() - 1);
         let mut out = Vec::new();
         let mut buf = [0u8; 16 * 1024];
         // The connection gives up on a read after 5 s of silence; Gmail can
         // take far longer (deleting a big label), so keep waiting.
         let deadline = std::time::Instant::now() + REPLY_WAIT;
+        let mut chunks = chunks.into_iter().peekable();
+        while let Some((bytes, tag)) = chunks.next() {
+            let first = !self.out_of_step;
+            if let Err(e) = stream.write_all(&bytes).and_then(|_| stream.flush()) {
+                // Failing to send the first part means nothing ran: safe to
+                // log in again and resend.
+                return Err(if first { anyhow!("connection dropped before sending ({e})") } else { anyhow!("{SENT_NOTE} ({e})") });
+            }
+            self.out_of_step = true;
+            if chunks.peek().is_none() {
+                break;
+            }
+            // A literal follows: wait for the server's go-ahead ("+ ...").
+            let from = out.len();
+            loop {
+                if let Some(line) = completion_line(&out, &tag) {
+                    self.out_of_step = false;
+                    return Err(anyhow!("IMAP: {}", line.trim()));
+                }
+                let fresh = &out[from..];
+                if fresh.starts_with(b"+") || fresh.windows(3).any(|w| w == b"\r\n+") {
+                    break;
+                }
+                let n = match stream.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e)
+                        if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        continue
+                    }
+                    Err(e) => return Err(anyhow!("{SENT_NOTE} ({e})")),
+                };
+                if n == 0 {
+                    return Err(anyhow!("{SENT_NOTE} (connection closed)"));
+                }
+                out.extend_from_slice(&buf[..n]);
+            }
+        }
         loop {
             let n = match stream.read(&mut buf) {
                 Ok(n) => n,
@@ -1157,6 +1193,65 @@ fn one_line(command: &str) -> bool {
     !command.contains(['\r', '\n', '\0'])
 }
 
+/// A string argument that may hold any UTF-8 text, as an IMAP literal
+/// (`{n}` CRLF, then the bytes). Plain quoted strings must be 7-bit ASCII,
+/// so Gmail mangles "café" sent that way. `raw` sends the bytes once the
+/// server says to go ahead. `None` for text with a line break or NUL.
+pub fn imap_literal(s: &str) -> Option<String> {
+    one_line(s).then(|| format!("{{{}}}\r\n{s}", s.len()))
+}
+
+/// The bytes `raw` writes for `commands`, split where it must wait for the
+/// server's go-ahead before a literal, each with its command's tag. `None`
+/// if a command has a line break outside a literal, or a literal holds one,
+/// so text can't smuggle in a second command.
+fn wire_chunks(commands: &[String]) -> Option<Vec<(Vec<u8>, String)>> {
+    let mut chunks = Vec::new();
+    let mut current = Vec::new();
+    for (i, c) in commands.iter().enumerate() {
+        let tag = format!("gm{i} ");
+        current.extend_from_slice(tag.as_bytes());
+        let bytes = c.as_bytes();
+        let mut quoted = false;
+        let mut at = 0;
+        while at < bytes.len() {
+            let b = bytes[at];
+            match b {
+                b'\\' if quoted => {
+                    current.extend_from_slice(bytes.get(at..at + 2)?);
+                    at += 2;
+                    continue;
+                }
+                b'"' => quoted = !quoted,
+                // Only a literal written by `imap_literal`, outside any
+                // quoted string, may carry a line break.
+                b'{' if !quoted => {
+                    if let Some(close) = c[at..].find("}\r\n").map(|n| at + n) {
+                        if let Ok(len) = c[at + 1..close].parse::<usize>() {
+                            current.extend_from_slice(&bytes[at..close + 3]);
+                            chunks.push((std::mem::take(&mut current), tag.clone()));
+                            let body = c.get(close + 3..close + 3 + len)?;
+                            if !one_line(body) {
+                                return None;
+                            }
+                            current.extend_from_slice(body.as_bytes());
+                            at = close + 3 + len;
+                            continue;
+                        }
+                    }
+                }
+                b'\r' | b'\n' | 0 => return None,
+                _ => {}
+            }
+            current.push(b);
+            at += 1;
+        }
+        current.extend_from_slice(b"\r\n");
+    }
+    chunks.push((current, format!("gm{} ", commands.len().saturating_sub(1))));
+    Some(chunks)
+}
+
 /// A folder or label name as a quoted IMAP argument, in modified UTF-7.
 /// Gmail's own folders need `Session::mbox`, which knows their local names.
 pub fn imap_mailbox(name: &str) -> String {
@@ -1579,7 +1674,7 @@ mod quote_tests {
 
 #[cfg(test)]
 mod label_tests {
-    use super::{imap_quote, is_dropped, is_interrupted, one_line, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
+    use super::{imap_literal, imap_quote, is_dropped, wire_chunks, is_interrupted, one_line, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
 
     #[test]
     fn commands_with_line_breaks_are_refused() {
@@ -1587,6 +1682,26 @@ mod label_tests {
         for label in ["x)\r\ngm9 UID MOVE 1:* [Gmail]/Trash", "a\nb", "a\0b"] {
             assert!(!one_line(&format!("UID STORE 1 -X-GM-LABELS ({})", imap_quote(label))));
         }
+    }
+
+    #[test]
+    fn non_ascii_text_goes_as_a_literal() {
+        let search = format!("UID SEARCH CHARSET UTF-8 X-GM-RAW {}", imap_literal("café").unwrap());
+        let chunks = wire_chunks(&["EXAMINE \"INBOX\"".into(), search]).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].0, b"gm0 EXAMINE \"INBOX\"\r\ngm1 UID SEARCH CHARSET UTF-8 X-GM-RAW {5}\r\n");
+        assert_eq!(chunks[0].1, "gm1 ");
+        assert_eq!(chunks[1].0, "café\r\n".as_bytes());
+        assert!(imap_literal("a\r\nb").is_none());
+    }
+
+    #[test]
+    fn line_breaks_outside_literals_are_refused() {
+        for bad in ["a\r\nb", "X {3}\r\nab\r\n", "X {2}\r\nab\r\nY", "STORE (\"x{1}\r\ny\")"] {
+            assert!(wire_chunks(&[bad.to_string()]).is_none(), "{}", bad.escape_debug());
+        }
+        let plain = wire_chunks(&[format!("SELECT {}", imap_quote("a {b} \"c\""))]).unwrap();
+        assert_eq!(plain.len(), 1);
     }
 
     #[test]
