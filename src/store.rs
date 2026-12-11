@@ -281,12 +281,13 @@ impl Store {
     /// UIDs are only meaningful under one UIDVALIDITY: drop a mailbox's
     /// cached copies when it changes.
     pub fn reset_mailbox(&self, account: &str, mailbox: &str) -> Result<()> {
+        // All or nothing: a sync_state row left behind with its envelopes
+        // gone would make the next sync think the old window is cached.
+        let tx = self.conn.unchecked_transaction()?;
         for table in ["envelopes", "bodies", "sync_state"] {
-            self.conn.execute(
-                &format!("DELETE FROM {table} WHERE account = ?1 AND mailbox = ?2"),
-                params![account, mailbox],
-            )?;
+            tx.execute(&format!("DELETE FROM {table} WHERE account = ?1 AND mailbox = ?2"), params![account, mailbox])?;
         }
+        tx.commit()?;
         Ok(())
     }
 
