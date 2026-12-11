@@ -2735,14 +2735,15 @@ impl MailApp {
                         let mut session = session.lock().unwrap();
                         let st = session.mailbox_status(SENT)?;
                         let key = "contacts:[Gmail]/Sent Mail";
-                        let store = store.lock().unwrap();
-                        let mut done = match store.sync_state(&*acct, key) {
+                        let synced = store.lock().unwrap().sync_state(&*acct, key);
+                        let mut done = match synced {
                             Some((v, _, high)) if v == st.uid_validity => high,
                             _ => 0,
                         };
                         while done + 1 < st.uid_next {
                             let hi = (done + SYNC_WINDOW).min(st.uid_next - 1);
                             let people = session.recipients_in_range(SENT, done + 1, hi)?;
+                            let store = store.lock().unwrap();
                             store.add_sent_contacts(&*acct, &people)?;
                             store.set_sync_state(&*acct, key, st.uid_validity, 1, hi)?;
                             done = hi;
