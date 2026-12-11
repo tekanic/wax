@@ -141,7 +141,10 @@ pub fn prefill(kind: Kind, orig: &Original, mine: &[String]) -> Draft {
             let cc = keep(cc);
             if to.is_empty() {
                 // Replying to your own message: answer the original recipients.
-                to = orig.to.clone();
+                to = keep(orig.to.clone());
+                if to.is_empty() {
+                    to = orig.to.clone();
+                }
             }
             d.to = join_addresses(&to);
             d.cc = join_addresses(&cc);
@@ -670,6 +673,20 @@ mod tests {
         assert_eq!(joined, "\"Doe, Jane\" <j@x.com>, \"Smith; John\" <s@x.com>, k@x.com");
         assert_eq!(parse_addresses(&joined).unwrap().len(), 3);
         assert_eq!(display_address("a@b.com", "x@y.com"), "\"a@b.com\" <x@y.com>");
+    }
+
+    #[test]
+    fn replying_to_my_own_message_skips_me() {
+        let orig = Original {
+            from: vec![("Me".into(), "me@g.com".into())],
+            to: vec![("Me".into(), "me@g.com".into()), ("Bo".into(), "bo@b.com".into()), ("Bo".into(), "BO@b.com".into())],
+            subject: "Plans".into(),
+            ..Default::default()
+        };
+        let mine = ["me@g.com".to_string()];
+        assert_eq!(prefill(Kind::Reply, &orig, &mine).to, "Bo <bo@b.com>");
+        let to_self = Original { to: vec![("Me".into(), "me@g.com".into())], ..orig };
+        assert_eq!(prefill(Kind::Reply, &to_self, &mine).to, "Me <me@g.com>");
     }
 
     #[test]
