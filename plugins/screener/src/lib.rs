@@ -5,10 +5,13 @@
 //! config.toml lists the accounts to screen. An account is screened from
 //! the first new mail seen after it was added (remembered in storage), so
 //! switching it on never sweeps up old mail.
+//!
+//! How new a message is comes from when Gmail received it, not its Date
+//! header: a sender can backdate that to slip past the Lobby.
 
 wit_bindgen::generate!({ world: "plugin", path: "../../wit/plugin.wit" });
 
-use wax::plugin::host::{config, knows_sender, storage_get, storage_set};
+use wax::plugin::host::{config, knows_sender, received_at, storage_get, storage_set};
 use wax::plugin::types::Permission;
 
 const LOBBY: &str = "Lobby";
@@ -91,7 +94,8 @@ impl Guest for Screener {
             return Vec::new();
         }
         let now = now();
-        let ts = m.date.as_deref().and_then(parse_date).unwrap_or(now);
+        // The Date header only if Gmail can't be asked (offline, say).
+        let ts = received_at(&m.account, &m.mailbox, &m.id).or_else(|| m.date.as_deref().and_then(parse_date)).unwrap_or(now);
         let key = format!("since.{account}");
         let since = match storage_get(&key).and_then(|v| v.parse().ok()) {
             Some(s) => s,

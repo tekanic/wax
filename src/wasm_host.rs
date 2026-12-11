@@ -934,6 +934,8 @@ mod tests {
             cached("INBOX", "13", "pen.pal@else.test", now),
             cached("INBOX", "14", "boss@acme.test", now),
             cached("INBOX", "15", "late@shop.test", now - 5 * 86400),
+            // Dated a month ago by its sender, but Gmail got it just now.
+            cached("INBOX", "16", "backdated@shop.test", now - 30 * 86400),
         ];
         let mut all = batch.clone();
         all.push(cached("[Gmail]/All Mail", "1", "friend@else.test", now - 86400 * 30));
@@ -948,8 +950,10 @@ mod tests {
             mine: vec![me.into()],
             batch: batch.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect(),
             batch_mids: batch.iter().filter_map(|e| e.message_id.clone()).collect(),
-            // When Gmail received each, so the test needn't ask Gmail.
-            received: std::sync::Arc::new(std::sync::Mutex::new(batch.iter().map(|e| ((e.mailbox.clone(), e.id.clone()), e.ts)).collect())),
+            // When Gmail received each: as dated, except the backdated one.
+            received: std::sync::Arc::new(std::sync::Mutex::new(
+                batch.iter().map(|e| ((e.mailbox.clone(), e.id.clone()), if e.id == "16" { now } else { e.ts })).collect(),
+            )),
             ..Default::default()
         };
         let held = |h: &mut Host, e: &crate::model::Envelope| {
@@ -966,6 +970,7 @@ mod tests {
         assert!(!held(&mut h, &batch[3]), "you've written to them");
         assert!(!held(&mut h, &batch[4]), "a colleague");
         assert!(!held(&mut h, &batch[5]), "more than 3 days old");
+        assert!(held(&mut h, &batch[6]), "a backdated Date header doesn't get past the Lobby");
         // Another account isn't screened.
         let other = Envelope { account: "other@x.test".into(), ..mail("hi", "new@shop.test") };
         assert!(h.arrived(&other, super::CheckReason::Arrived).0.is_empty());
