@@ -588,6 +588,10 @@ impl MailApp {
 
 // ----- Rendering -----------------------------------------------------------
 
+/// Narrowest and widest a signature logo can be set, in CSS pixels.
+const LOGO_MIN: u32 = 16;
+const LOGO_MAX: u32 = 600;
+
 /// One option in a row of choices; the chosen one is filled.
 pub fn choice(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     div()
@@ -866,6 +870,35 @@ impl MailApp {
             )
     }
 
+    /// − 72 px + : sets a logo's width a pixel at a time (ten with Shift).
+    fn logo_width_stepper(
+        &self,
+        key: &'static str,
+        width: u32,
+        id: i64,
+        field: fn(&mut Signature) -> &mut u32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let step = |label: &'static str, dir: i32| {
+            choice(SharedString::from(format!("{key}-{label}")), label, false).on_click(cx.listener(
+                move |this, e: &ClickEvent, _, cx| {
+                    let by = if e.modifiers().shift { 10 } else { 1 } * dir;
+                    this.update_signature(id, cx, |s| {
+                        let w = field(s);
+                        *w = (*w as i32 + by).clamp(LOGO_MIN as i32, LOGO_MAX as i32) as u32;
+                    })
+                },
+            ))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(step("−", -1))
+            .child(div().min_w(px(56.)).text_center().text_sm().text_color(pal().text).child(format!("{width} px")))
+            .child(step("+", 1))
+    }
+
     fn render_signatures_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let v = self.settings_view.as_ref();
         let editing = v.and_then(|v| v.editor.as_ref());
@@ -1002,10 +1035,18 @@ impl MailApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.update_signature(id, cx, |s| s.accent = c))),
             );
         }
-        let sizes = div().flex().gap_1p5().children([("Small", 56u32), ("Medium", 72), ("Large", 96)].into_iter().map(|(name, w)| {
-            choice(SharedString::from(format!("logo-{w}")), name, sig.logo_width == w)
-                .on_click(cx.listener(move |this, _, _, cx| this.update_signature(id, cx, |s| s.logo_width = w)))
-        }));
+        let sizes = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .children([("Small", 56u32), ("Medium", 72), ("Large", 96)].into_iter().map(|(name, w)| {
+                choice(SharedString::from(format!("logo-{w}")), name, sig.logo_width == w)
+                    .on_click(cx.listener(move |this, _, _, cx| this.update_signature(id, cx, |s| s.logo_width = w)))
+            }))
+            .child(div().w(px(8.)))
+            .child(self.logo_width_stepper("logo", sig.logo_width, id, |s| &mut s.logo_width, cx));
+        let logo2_size = self.logo_width_stepper("logo2", sig.logo2_width, id, |s| &mut s.logo2_width, cx);
         let logo_controls = div()
             .flex()
             .items_center()
@@ -1095,7 +1136,9 @@ impl MailApp {
             .child(logo_controls)
             .when(sig.logo.is_some(), |d| d.child(sizes))
             .child(field(8))
-            .when(two, |d| d.child(logo2_controls).child(field(9)))
+            .when(two, |d| {
+                d.child(logo2_controls).when(sig.logo2.is_some(), |d| d.child(logo2_size)).child(field(9))
+            })
             .child(section("Follow line"))
             .child(div().flex().gap_2().child(div().w(px(110.)).child(field(10))).child(div().flex_1().child(field(11))))
             .when(sig.logo.is_some() && sig.layout == Layout::Stacked, |d| {
@@ -1132,7 +1175,8 @@ impl MailApp {
         div().size_full().flex().child(list).child(form).child(preview)
     }
 
-    /// A compact native drawing of a signature, under the composer.
+    /// A compact native drawing of a signature, under the composer. Logos are
+    /// drawn at the width set for them, the size they arrive at.
     pub fn signature_card(&self, sig: &Signature) -> Div {
         let accent = sig.accent;
         let mut details = div().flex().flex_col().gap_0p5().text_xs();
@@ -1157,7 +1201,7 @@ impl MailApp {
                 "image/gif" => ImageFormat::Gif,
                 _ => return None,
             };
-            let w = sig.logo_width as f32 * 0.75;
+            let w = sig.logo_width as f32;
             Some(img(std::sync::Arc::new(Image::from_bytes(format, bytes.clone()))).w(px(w)).flex_none())
         });
         let image = |logo: &Option<(String, Vec<u8>)>, w: u32| {
@@ -1168,12 +1212,12 @@ impl MailApp {
                     "image/gif" => ImageFormat::Gif,
                     _ => return None,
                 };
-                Some(img(std::sync::Arc::new(Image::from_bytes(format, bytes.clone()))).w(px(w as f32 * 0.75)).flex_none())
+                Some(img(std::sync::Arc::new(Image::from_bytes(format, bytes.clone()))).w(px(w as f32)).flex_none())
             })
         };
         if sig.layout == Layout::TwoLogos {
             let rule = || div().w(px(1.)).self_stretch().bg(rgb(0xdedee3));
-            let left_w = px(sig.logo_width.max(140) as f32 * 0.75);
+            let left_w = px(sig.logo_width.max(140) as f32);
             let mut left = div().w(left_w).flex_none().flex().flex_col().text_xs();
             if !sig.name.trim().is_empty() {
                 left = left.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x111114)).child(sig.name.clone()));
