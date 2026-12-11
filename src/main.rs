@@ -1337,7 +1337,8 @@ impl MailApp {
                 .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(orig) => {
-                    let d = this.with_defaults(compose::from_server_draft(&orig, &mailbox, &id));
+                    let mut d = this.with_defaults(compose::from_server_draft(&orig, &mailbox, &id));
+                    compose::restore_saved_settings(&mut d, &orig);
                     this.open_composer(d, window, cx)
                 }
                 Err(err) => {

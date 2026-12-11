@@ -560,60 +560,8 @@ impl Session {
     }
 
     fn original_once(&mut self, mailbox: &str, id: &str) -> Result<crate::compose::Original> {
-        use mail_parser::{Address, HeaderValue};
         let raw = self.client.get_message(mailbox, id).map_err(|e| anyhow!("{e}"))?;
-        let msg = mail_parser::MessageParser::default()
-            .parse(&raw)
-            .ok_or_else(|| anyhow!("Could not parse message"))?;
-        let list = |a: Option<&Address>| -> Vec<(String, String)> {
-            a.map(|a| {
-                a.iter()
-                    .filter_map(|x| {
-                        let email = x.address()?.to_string();
-                        Some((x.name().unwrap_or("").to_string(), email))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-        };
-        let references = match msg.references() {
-            HeaderValue::Text(t) => vec![t.to_string()],
-            HeaderValue::TextList(v) => v.iter().map(|t| t.to_string()).collect(),
-            _ => Vec::new(),
-        };
-        let date = msg
-            .date()
-            .and_then(|d| chrono::DateTime::from_timestamp(d.to_timestamp(), 0))
-            .map(|d| d.with_timezone(&chrono::Local).format("%a, %b %-d, %Y at %-I:%M %p").to_string())
-            .unwrap_or_default();
-        let text = match msg.body_text(0) {
-            Some(t) if !msg.text_part(0).map(|p| p.is_text_html()).unwrap_or(true) => t.trim().to_string(),
-            _ => msg.body_html(0).map(|h| html_to_text(&h)).unwrap_or_default(),
-        };
-        let quoted = match msg.html_part(0).filter(|p| p.is_text_html()).and_then(|_| msg.body_html(0)) {
-            Some(h) => readable_text(&html_for_quote(&h)),
-            None => readable_text(&text),
-        };
-        Ok(crate::compose::Original {
-            from: list(msg.from()),
-            reply_to: list(msg.reply_to()),
-            to: list(msg.to()),
-            cc: list(msg.cc()),
-            bcc: list(msg.bcc()),
-            message_id: msg.message_id().map(str::to_string),
-            references,
-            subject: msg.subject().unwrap_or("").to_string(),
-            date,
-            quoted,
-            files: {
-                let html = msg.html_part(0).filter(|p| p.is_text_html()).and_then(|_| msg.body_html(0)).map(|h| h.into_owned());
-                attachment_parts(&msg, html.as_deref())
-                    .into_iter()
-                    .map(|(name, _, part)| (name, part.contents().to_vec()))
-                    .collect()
-            },
-            text,
-        })
+        parse_original(&raw)
     }
 
     /// Store a draft in Gmail's Drafts folder; returns its UID there.
@@ -1289,6 +1237,70 @@ fn parse_header_fetch(mailbox: &str, bytes: &[u8]) -> Vec<Envelope> {
 
 fn sent_by(list: &[Envelope], email: &str) -> Vec<String> {
     list.iter().filter(|e| e.from_email.trim().eq_ignore_ascii_case(email.trim())).map(|e| e.id.clone()).collect()
+}
+
+/// What a reply, forward or reopened draft needs from one raw message.
+pub fn parse_original(raw: &[u8]) -> Result<crate::compose::Original> {
+    use mail_parser::{Address, HeaderValue};
+    let msg = mail_parser::MessageParser::default()
+        .parse(&raw)
+        .ok_or_else(|| anyhow!("Could not parse message"))?;
+    let list = |a: Option<&Address>| -> Vec<(String, String)> {
+        a.map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    let email = x.address()?.to_string();
+                    Some((x.name().unwrap_or("").to_string(), email))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let references = match msg.references() {
+        HeaderValue::Text(t) => vec![t.to_string()],
+        HeaderValue::TextList(v) => v.iter().map(|t| t.to_string()).collect(),
+        _ => Vec::new(),
+    };
+    let date = msg
+        .date()
+        .and_then(|d| chrono::DateTime::from_timestamp(d.to_timestamp(), 0))
+        .map(|d| d.with_timezone(&chrono::Local).format("%a, %b %-d, %Y at %-I:%M %p").to_string())
+        .unwrap_or_default();
+    let text = match msg.body_text(0) {
+        Some(t) if !msg.text_part(0).map(|p| p.is_text_html()).unwrap_or(true) => t.trim().to_string(),
+        _ => msg.body_html(0).map(|h| html_to_text(&h)).unwrap_or_default(),
+    };
+    let quoted = match msg.html_part(0).filter(|p| p.is_text_html()).and_then(|_| msg.body_html(0)) {
+        Some(h) => readable_text(&html_for_quote(&h)),
+        None => readable_text(&text),
+    };
+    Ok(crate::compose::Original {
+        from: list(msg.from()),
+        reply_to: list(msg.reply_to()),
+        to: list(msg.to()),
+        cc: list(msg.cc()),
+        bcc: list(msg.bcc()),
+        message_id: msg.message_id().map(str::to_string),
+        references,
+        subject: msg.subject().unwrap_or("").to_string(),
+        in_reply_to: match msg.in_reply_to() {
+            HeaderValue::Text(t) => Some(t.to_string()),
+            HeaderValue::TextList(v) => v.first().map(|t| t.to_string()),
+            _ => None,
+        },
+        mono: msg.header_raw("X-Wax-Mono").map(|v| v.trim() == "1"),
+        signature: msg.header_raw("X-Wax-Signature").map(|v| v.trim().parse().ok()),
+        date,
+        quoted,
+        files: {
+            let html = msg.html_part(0).filter(|p| p.is_text_html()).and_then(|_| msg.body_html(0)).map(|h| h.into_owned());
+            attachment_parts(&msg, html.as_deref())
+                .into_iter()
+                .map(|(name, _, part)| (name, part.contents().to_vec()))
+                .collect()
+        },
+        text,
+    })
 }
 
 /// The literal payloads ({n}\r\n...) of a FETCH response, in order.
