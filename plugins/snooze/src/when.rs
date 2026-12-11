@@ -39,6 +39,13 @@ pub fn weekday(days: i64) -> i64 {
     (days + 4).rem_euclid(7)
 }
 
+pub fn to_next_monday(days: i64) -> i64 {
+    match (8 - weekday(days)).rem_euclid(7) {
+        0 => 7,
+        n => n,
+    }
+}
+
 impl Clock {
     pub fn local(&self) -> Local {
         let t = self.now + self.offset;
@@ -219,7 +226,7 @@ pub fn parse(text: &str, c: &Clock) -> Result<i64, String> {
         } else if matches!(w, "tomorrow" | "tmrw" | "tmr" | "tom") {
             day = Some(today + 1);
         } else if w == "next" && next == Some("week") {
-            day = Some(today + (8 - weekday(today)).rem_euclid(7).max(1));
+            day = Some(today + to_next_monday(today));
             i += 1;
         } else if w == "weekend" || (w == "this" && next == Some("weekend")) {
             let sat = today + (6 - weekday(today)).rem_euclid(7);
@@ -297,6 +304,8 @@ mod tests {
         assert_eq!(p("dec 3"), "2026-12-03T08:00:00-05:00");
         assert_eq!(p("3 december 2pm"), "2026-12-03T14:00:00-05:00");
         assert_eq!(p("next week"), "2026-11-30T08:00:00-05:00");
+        let monday = Clock { now: clock().now + 5 * DAY, ..clock() };
+        assert_eq!(monday.rfc3339(parse("next week", &monday).unwrap()), "2026-12-07T08:00:00-05:00");
         assert_eq!(p("this weekend"), "2026-11-28T08:00:00-05:00");
         assert_eq!(p("in 2 days"), "2026-11-27T08:00:00-05:00");
         assert_eq!(p("in 3 hours"), "2026-11-25T16:30:00-05:00");

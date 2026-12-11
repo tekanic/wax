@@ -42,7 +42,7 @@ fn presets(id: &str, c: &Clock) -> Vec<(&'static str, &'static str, i64)> {
         if (1..=4).contains(&wd) {
             out.push(("weekend", "This weekend", c.at(l.days + 6 - wd, morning)));
         }
-        out.push(("next-week", "Next week", c.at(l.days + (8 - wd).rem_euclid(7).max(1), morning)));
+        out.push(("next-week", "Next week", c.at(l.days + when::to_next_monday(l.days), morning)));
         out.push(("now", "Back to the Inbox now", c.now));
     } else {
         out.push(("tomorrow", "Tomorrow", c.at(l.days + 1, morning)));
@@ -146,6 +146,8 @@ mod tests {
         let c = at(2026, 11, 25, 13, 30);
         assert_eq!(c.rfc3339(due(SNOOZE, "weekend", &c).unwrap()), "2026-11-28T08:00:00-05:00");
         assert_eq!(c.rfc3339(due(SNOOZE, "next-week", &c).unwrap()), "2026-11-30T08:00:00-05:00");
+        let monday = at(2026, 11, 30, 10, 0);
+        assert_eq!(monday.rfc3339(due(SNOOZE, "next-week", &monday).unwrap()), "2026-12-07T08:00:00-05:00");
         assert_eq!(c.rfc3339(due(FOLLOW_UP, "3-days", &c).unwrap()), "2026-11-28T08:00:00-05:00");
         assert_eq!(c.rfc3339(due(SNOOZE, "text:fri 9am", &c).unwrap()), "2026-11-27T09:00:00-05:00");
         assert!(due(SNOOZE, "nope", &c).is_err());
