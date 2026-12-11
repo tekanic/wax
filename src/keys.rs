@@ -327,6 +327,13 @@ fn normalize(keys: &str) -> String {
     keys.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+fn split_binding(line: &str) -> Option<(&str, &str)> {
+    let Some(quoted) = line.strip_prefix('"') else { return line.split_once('=') };
+    let end = quoted.find('"')? + 2;
+    let (keys, rest) = line.split_at(end);
+    Some((keys, rest.trim_start().strip_prefix('=')?))
+}
+
 /// keymap.toml's lines: (where, keys, action name), plus lines it couldn't read.
 fn parse_user(text: &str) -> (Vec<(Mode, String, String)>, Vec<String>) {
     let mut out = Vec::new();
@@ -345,7 +352,7 @@ fn parse_user(text: &str) -> (Vec<(Mode, String, String)>, Vec<String>) {
             continue;
         }
         let unquote = |s: &str| s.trim().trim_matches('"').to_string();
-        let Some((k, v)) = line.split_once('=') else {
+        let Some((k, v)) = split_binding(line) else {
             errors.push(format!("keymap.toml line {}: expected \"keys\" = \"action\"", n + 1));
             continue;
         };
@@ -568,6 +575,9 @@ mod tests {
         let (user, errors) = parse_user("[list]\n\"E\" = \"archive\" # note\n\"s\" = \"none\"\n[nope]\nx = y\n");
         assert_eq!(user, vec![(Mode::List, "e".into(), "archive".into()), (Mode::List, "s".into(), "none".into())]);
         assert_eq!(errors.len(), 2);
+        let (user, errors) = parse_user("[list]\n\"cmd-=\" = \"archive\"\n\"=\"=\"none\"\n");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(user, vec![(Mode::List, "cmd-=".into(), "archive".into()), (Mode::List, "=".into(), "none".into())]);
     }
 }
 
