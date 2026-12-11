@@ -257,19 +257,26 @@ impl MailApp {
         let Some(host) = self.wasm.clone() else { return true };
         let account = self.account.to_string();
         let key = key.to_string();
+        let pressed = who.email.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let acct = account.clone();
             let (actions, problems) = cx.background_executor().spawn(async move { host.lock().unwrap().sender_key(&plugin, &acct, &who, &key) }).await;
-            this.update(cx, |this, cx| this.sweep_actions(account, actions, problems, cx)).ok();
+            this.update(cx, |this, cx| this.sweep_actions(account, &pressed, actions, problems, cx)).ok();
         })
         .detach();
         true
     }
 
     /// Carry out what a sender view's plugin answered.
-    fn sweep_actions(&mut self, account: String, actions: Vec<wasm_host::Action>, mut problems: Vec<String>, cx: &mut Context<Self>) {
+    fn sweep_actions(&mut self, account: String, pressed: &str, actions: Vec<wasm_host::Action>, mut problems: Vec<String>, cx: &mut Context<Self>) {
         for a in actions {
             match a {
+                wasm_host::Action::FileSender(d) if !d.email.eq_ignore_ascii_case(pressed) => {
+                    problems.push(format!("A sender view can only file the sender you chose ({pressed}), not {}", d.email));
+                }
+                wasm_host::Action::FileSender(d) if d.destination.as_deref().is_some_and(|l| !plugins::plugin_label_ok(l)) => {
+                    problems.push(format!("A sender view can't file mail in {}", d.destination.unwrap_or_default()));
+                }
                 wasm_host::Action::FileSender(d) => {
                     let dest = d.destination.unwrap_or_else(|| KEEP.to_string());
                     let email = d.email.to_lowercase();

@@ -235,7 +235,7 @@ pub fn apply_actions(session: &SharedSession, mailbox: &str, id: &str, actions: 
     Ok((moved, notes))
 }
 
-fn plugin_label_ok(label: &str) -> bool {
+pub fn plugin_label_ok(label: &str) -> bool {
     let lower = label.trim().to_ascii_lowercase();
     !lower.is_empty()
         && !label.chars().any(char::is_control)
