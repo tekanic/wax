@@ -20,6 +20,7 @@ pub const MAX_TOTAL_BYTES: u64 = 25 * 1024 * 1024 * 3 / 4;
 const RUNNABLE: &[&str] = &[
     "app", "command", "sh", "bash", "zsh", "pkg", "mpkg", "dmg", "exe", "bat", "cmd", "js", "jar", "scpt",
     "applescript", "workflow", "terminal", "tool", "py", "rb", "pl", "action", "osax", "prefpane", "webloc",
+    "fileloc", "inetloc", "mobileconfig", "scptd", "shortcut", "url",
 ];
 
 fn is_runnable(name: &str) -> bool {
@@ -53,8 +54,16 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
 /// Write a received file and mark it as downloaded from the internet.
 pub fn write_received(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let path = unique_path(dir, name);
-    std::fs::write(&path, bytes)?;
+    let mut tries = 0;
+    let (path, mut file) = loop {
+        let path = unique_path(dir, name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => break (path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    std::io::Write::write_all(&mut file, bytes)?;
     let stamp = format!("0081;{:x};Wax;", chrono::Utc::now().timestamp());
     std::process::Command::new("xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&path).output().ok();
     Ok(path)
@@ -168,7 +177,7 @@ impl MailApp {
                     let (name, bytes) = session.lock().unwrap().attachment(&mailbox, &id, index)?;
                     let dir = if open { temp_dir(&format!("{mailbox}-{id}").replace('/', "_")) } else { downloads() };
                     let path = write_received(&dir, &name, &bytes)?;
-                    let runnable = is_runnable(&name);
+                    let runnable = path.file_name().and_then(|n| n.to_str()).is_none_or(is_runnable);
                     if open && !runnable {
                         std::process::Command::new("open").arg(&path).spawn()?;
                     } else {
@@ -387,6 +396,19 @@ mod tests {
         assert!(is_runnable("Invoice.pdf.app"));
         assert!(is_runnable("setup.PKG"));
         assert!(!is_runnable("Invoice.pdf"));
+    }
+
+    #[test]
+    fn trailing_space_cannot_hide_a_script() {
+        let dir = std::env::temp_dir().join(format!("wax-attach-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(!is_runnable("run.command "));
+        let path = super::write_received(&dir, "run.command ", b"x").unwrap();
+        assert!(is_runnable(path.file_name().unwrap().to_str().unwrap()));
+        let again = super::write_received(&dir, "run.command ", b"y").unwrap();
+        assert_ne!(path, again);
+        assert_eq!(std::fs::read(&path).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
