@@ -202,7 +202,7 @@ fn quote(text: &str) -> String {
 pub fn display_address(name: &str, email: &str) -> String {
     if name.trim().is_empty() || name == email {
         email.to_string()
-    } else if name.contains(',') || name.contains('"') {
+    } else if name.contains([',', ';', '"', '<', '>', '@', ':']) {
         format!("\"{}\" <{email}>", name.replace('"', ""))
     } else {
         format!("{name} <{email}>")
@@ -215,7 +215,10 @@ fn join_addresses(list: &[(String, String)]) -> String {
 
 /// Parse "Name <a@b.c>, d@e.f; \"Last, First\" <g@h.i>" into (name, email).
 pub fn parse_addresses(field: &str) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::new();
+    split_addresses(field).iter().map(|p| parse_address(p)).collect()
+}
+
+fn split_addresses(field: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_quotes = false;
     let mut in_angle = false;
@@ -234,33 +237,23 @@ pub fn parse_addresses(field: &str) -> Result<Vec<(String, String)>> {
         current.push(c);
     }
     parts.push(current);
-    for part in parts {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let (name, email) = match (part.rfind('<'), part.rfind('>')) {
-            (Some(a), Some(b)) if a < b => (part[..a].trim().trim_matches('"').trim().to_string(), part[a + 1..b].trim().to_string()),
-            _ => (String::new(), part.trim_matches('"').to_string()),
-        };
-        let valid = email.contains('@')
-            && !email.starts_with('@')
-            && !email.ends_with('@')
-            && !email.contains(char::is_whitespace);
-        if !valid {
-            return Err(anyhow!("\"{part}\" doesn't look like an email address"));
-        }
-        out.push((name, email));
+    parts.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+}
+
+fn parse_address(part: &str) -> Result<(String, String)> {
+    let (name, email) = match (part.rfind('<'), part.rfind('>')) {
+        (Some(a), Some(b)) if a < b => (part[..a].trim().trim_matches('"').trim().to_string(), part[a + 1..b].trim().to_string()),
+        _ => (String::new(), part.trim_matches('"').to_string()),
+    };
+    let valid = email.contains('@') && !email.starts_with('@') && !email.ends_with('@') && !email.contains(char::is_whitespace);
+    if !valid {
+        return Err(anyhow!("\"{part}\" doesn't look like an email address"));
     }
-    Ok(out)
+    Ok((name, email))
 }
 
 pub fn parse_lenient(field: &str) -> Vec<(String, String)> {
-    field
-        .split([',', ';'])
-        .filter_map(|p| parse_addresses(p).ok())
-        .flatten()
-        .collect()
+    split_addresses(field).iter().filter_map(|p| parse_address(p).ok()).collect()
 }
 
 /// The RFC 5322 bytes for a draft, ready for SMTP or a Drafts APPEND.
@@ -664,6 +657,19 @@ mod tests {
         let f = prefill(Kind::Forward, &orig, &["me@g.com".to_string()]);
         assert_eq!(f.subject, "Fwd: Plans");
         assert!(f.to.is_empty());
+    }
+
+    #[test]
+    fn names_with_separators_survive_a_round_trip() {
+        let field = "\"Doe, Jane\" <j@x.com>, \"Smith; John\" <s@x.com>, bad, k@x.com";
+        assert_eq!(
+            parse_lenient(field),
+            vec![("Doe, Jane".into(), "j@x.com".into()), ("Smith; John".into(), "s@x.com".into()), ("".into(), "k@x.com".into())]
+        );
+        let joined = join_addresses(&parse_lenient(field));
+        assert_eq!(joined, "\"Doe, Jane\" <j@x.com>, \"Smith; John\" <s@x.com>, k@x.com");
+        assert_eq!(parse_addresses(&joined).unwrap().len(), 3);
+        assert_eq!(display_address("a@b.com", "x@y.com"), "\"a@b.com\" <x@y.com>");
     }
 
     #[test]
