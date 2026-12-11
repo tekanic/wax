@@ -324,7 +324,7 @@ impl Store {
                     e.thread,
                 ])?;
             }
-            if let Some(oldest) = list.iter().map(|e| e.ts).min() {
+            if let Some(oldest) = list.iter().map(|e| e.ts).filter(|&ts| ts > 0).min() {
                 let keep: HashSet<&str> = list.iter().map(|e| e.id.as_str()).collect();
                 let stale: Vec<String> = {
                     let mut stmt = tx.prepare(
@@ -994,6 +994,24 @@ mod thread_tests {
         let p = vec![("Ann, Jr.".to_string(), "ann@x.com".to_string()), ("".to_string(), "bob@x.com".to_string())];
         assert_eq!(decode_people(&encode_people(&p)), p);
         assert!(decode_people("").is_empty());
+    }
+
+    #[test]
+    fn an_undated_message_does_not_prune_older_mail() {
+        let mut store = scratch("undated");
+        let me = "me@x.com";
+        let dated = |id: &str, ts: i64| {
+            let mut e = envelope("INBOX", id, "a@x.com");
+            e.ts = ts;
+            e
+        };
+        store.save_envelopes(me, "INBOX", &[dated("1", 100), dated("2", 200)]).unwrap();
+        store.save_envelopes(me, "INBOX", &[dated("3", 300), dated("4", 0)]).unwrap();
+        assert!(store.lookup(me, "INBOX", "1").is_some());
+        assert!(store.lookup(me, "INBOX", "2").is_some());
+        store.save_envelopes(me, "INBOX", &[dated("2", 200), dated("4", 0)]).unwrap();
+        assert!(store.lookup(me, "INBOX", "3").is_none());
+        assert!(store.lookup(me, "INBOX", "1").is_some());
     }
 
     #[test]
