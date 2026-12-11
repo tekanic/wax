@@ -33,7 +33,7 @@ fn bring_back(s: &mut Session, mids: &[String], unlabel: bool) -> anyhow::Result
         }
         s.copy_ids(ALL_MAIL, mail::INBOX, &uids)?;
         if unlabel {
-            s.store_op(ALL_MAIL, &uids, &format!("-X-GM-LABELS ({})", mail::imap_quote(SNOOZED)))?;
+            s.store_op(ALL_MAIL, &uids, &format!("-X-GM-LABELS ({})", mail::imap_mailbox(SNOOZED)))?;
         }
         s.store_op(ALL_MAIL, &uids, "-FLAGS.SILENT (\\Seen)")?;
         n += uids.len();

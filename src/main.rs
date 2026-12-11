@@ -18,6 +18,7 @@ mod commands;
 mod config_watch;
 mod conversation;
 mod files;
+mod folders;
 mod formatting;
 mod html_view;
 mod identity;

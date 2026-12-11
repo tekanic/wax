@@ -130,6 +130,8 @@ impl Drop for Slot {
 pub struct Session {
     client: EmailClientStd,
     _slot: Slot,
+    /// Gmail's own folders as this account's server names them.
+    names: crate::folders::Names,
     /// The account it's logged in to; stamped on every message it returns.
     pub account: String,
     out_of_step: bool,
@@ -189,7 +191,18 @@ impl Session {
         }
         let slot = Slot::take(account)?;
         let client = login(account)?;
-        Ok(Self { client, _slot: slot, account: account.to_lowercase(), out_of_step: false })
+        let mut session = Self { client, _slot: slot, account: account.to_lowercase(), out_of_step: false, names: Default::default() };
+        // Without the list the English names are used, as before.
+        if let Ok(list) = session.raw(&["LIST \"\" \"*\"".to_string()]) {
+            session.names = crate::folders::Names::from_list(&String::from_utf8_lossy(&list));
+        }
+        Ok(session)
+    }
+
+    /// A folder or label as a quoted IMAP argument: the server's name for
+    /// it, in modified UTF-7.
+    fn mbox(&self, name: &str) -> String {
+        imap_mailbox(self.names.on_server(name))
     }
 
     /// Mailbox names, INBOX first, Gmail's virtual folders after.
@@ -198,13 +211,14 @@ impl Session {
     }
 
     fn mailboxes_once(&mut self) -> Result<Vec<String>> {
+        let parents = self.names.parents();
         let mut names: Vec<String> = self
             .client
             .list_mailboxes(false)
             .map_err(|e| anyhow!("{e}"))?
             .into_iter()
-            .map(|m| if m.name.eq_ignore_ascii_case("INBOX") { "INBOX".to_string() } else { m.name })
-            .filter(|n| n != "[Gmail]")
+            .map(|m| if m.name.eq_ignore_ascii_case("INBOX") { "INBOX".to_string() } else { self.names.in_app(m.name) })
+            .filter(|n| n != "[Gmail]" && !parents.contains(n))
             .collect();
         names.sort_by_key(|n| (!n.eq_ignore_ascii_case("INBOX"), n.starts_with("[Gmail]"), n.to_lowercase()));
         Ok(names)
@@ -223,7 +237,7 @@ impl Session {
     fn envelopes_unstamped_once(&mut self, mailbox: &str, count: u32) -> Result<Vec<Envelope>> {
         let mut list = self
             .client
-            .list_envelopes(mailbox, Some(1), Some(count), false)
+            .list_envelopes(self.names.on_server(mailbox), Some(1), Some(count), false)
             .map_err(|e| anyhow!("{e}"))?;
         list.sort_by(|a, b| b.date.cmp(&a.date));
         let mut out: Vec<Envelope> = list.into_iter().map(|e| to_model(mailbox, e)).collect();
@@ -244,7 +258,7 @@ impl Session {
     fn envelopes_page_unstamped_once(&mut self, mailbox: &str, page: u32, size: u32) -> Result<Vec<Envelope>> {
         let mut list = self
             .client
-            .list_envelopes(mailbox, Some(page), Some(size), false)
+            .list_envelopes(self.names.on_server(mailbox), Some(page), Some(size), false)
             .map_err(|e| anyhow!("{e}"))?;
         list.sort_by(|a, b| b.date.cmp(&a.date));
         let mut out: Vec<Envelope> = list.into_iter().map(|e| to_model(mailbox, e)).collect();
@@ -260,7 +274,7 @@ impl Session {
         }
         let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID FETCH {} (UID X-GM-LABELS X-GM-THRID)", ids.join(",")),
         ])?;
         let text = String::from_utf8_lossy(&bytes);
@@ -289,7 +303,7 @@ impl Session {
             return Ok(Vec::new());
         }
         let id = message_id.trim().trim_start_matches('<').trim_end_matches('>');
-        let found = self.raw(&[format!("EXAMINE {}", imap_quote(mailbox)), format!("UID SEARCH X-GM-RAW {}", imap_quote(&format!("rfc822msgid:{id}")))])?;
+        let found = self.raw(&[format!("EXAMINE {}", self.mbox(mailbox)), format!("UID SEARCH X-GM-RAW {}", imap_quote(&format!("rfc822msgid:{id}")))])?;
         let text = String::from_utf8_lossy(&found);
         Ok(text
             .lines()
@@ -309,7 +323,7 @@ impl Session {
         if !thread.chars().all(|c| c.is_ascii_digit()) || thread.is_empty() {
             return Err(anyhow!("not a Gmail thread id"));
         }
-        let found = self.raw(&[format!("EXAMINE {}", imap_quote(ALL_MAIL)), format!("UID SEARCH X-GM-THRID {thread}")])?;
+        let found = self.raw(&[format!("EXAMINE {}", self.mbox(ALL_MAIL)), format!("UID SEARCH X-GM-THRID {thread}")])?;
         let text = String::from_utf8_lossy(&found);
         let mut uids: Vec<u64> = text
             .lines()
@@ -333,7 +347,7 @@ impl Session {
     /// (UIDNEXT, unread, total) of a mailbox without opening it: cheap
     /// enough to ask every few seconds.
     pub fn status(&mut self, mailbox: &str) -> Result<(u64, u64, u64)> {
-        let commands = [format!("STATUS {} (UIDNEXT UNSEEN MESSAGES)", imap_quote(mailbox))];
+        let commands = [format!("STATUS {} (UIDNEXT UNSEEN MESSAGES)", self.mbox(mailbox))];
         let bytes = self.retry_safe(|s| s.raw_once(&commands))?;
         let text = String::from_utf8_lossy(&bytes);
         let line = text.lines().find(|l| l.starts_with("* STATUS")).ok_or_else(|| anyhow!("no STATUS reply"))?;
@@ -350,7 +364,7 @@ impl Session {
 
     /// UIDVALIDITY, UIDNEXT and message count, via a read-only EXAMINE.
     pub fn mailbox_status(&mut self, mailbox: &str) -> Result<MailboxStatus> {
-        let bytes = self.raw(&[format!("EXAMINE {}", imap_quote(mailbox))])?;
+        let bytes = self.raw(&[format!("EXAMINE {}", self.mbox(mailbox))])?;
         let text = String::from_utf8_lossy(&bytes);
         let bracket = |key: &str| -> Option<u64> {
             let at = text.find(&format!("[{key} "))? + key.len() + 2;
@@ -369,7 +383,7 @@ impl Session {
 
     /// (total, unread) for `mailbox`, counted by the server.
     pub fn folder_counts(&mut self, mailbox: &str) -> Result<(u64, u64)> {
-        let bytes = self.raw(&[format!("STATUS {} (MESSAGES UNSEEN)", imap_quote(mailbox))])?;
+        let bytes = self.raw(&[format!("STATUS {} (MESSAGES UNSEEN)", self.mbox(mailbox))])?;
         parse_status_counts(&String::from_utf8_lossy(&bytes)).ok_or_else(|| anyhow!("no STATUS counts for {mailbox}"))
     }
 
@@ -386,7 +400,7 @@ impl Session {
 
     fn headers_in_range_unstamped_once(&mut self, mailbox: &str, lo: u64, hi: u64) -> Result<Vec<Envelope>> {
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID FETCH {lo}:{hi} (UID FLAGS X-GM-LABELS X-GM-THRID BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID)])"),
         ])?;
         Ok(parse_header_fetch(mailbox, &bytes))
@@ -401,7 +415,7 @@ impl Session {
         let st = self.mailbox_status(mailbox)?;
         let lo = st.uid_next.saturating_sub(n * 20).max(1);
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID FETCH {lo}:* (UID BODY.PEEK[HEADER.FIELDS (TO CC SUBJECT DATE)])"),
         ])?;
         Ok(String::from_utf8_lossy(&bytes).to_string())
@@ -415,7 +429,7 @@ impl Session {
 
     fn recipients_in_range_once(&mut self, mailbox: &str, lo: u64, hi: u64) -> Result<Vec<(String, String, i64)>> {
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID FETCH {lo}:{hi} (UID BODY.PEEK[HEADER.FIELDS (TO CC DATE)])"),
         ])?;
         let mut out = Vec::new();
@@ -449,7 +463,7 @@ impl Session {
     fn search_unstamped_once(&mut self, mailbox: &str, query: &str, count: u32) -> Result<Vec<Envelope>> {
         let q = imap_quote(query.trim());
         let responses = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID SEARCH X-GM-RAW {q}"),
         ])?;
         let text = String::from_utf8_lossy(&responses);
@@ -550,7 +564,7 @@ impl Session {
         use io_email::flag::types::{Flag, FlagOp, IanaFlag};
         let op = if seen { FlagOp::Add } else { FlagOp::Remove };
         self.client
-            .store_flags(mailbox, &[id], &[Flag::from_iana(IanaFlag::Seen)], op)
+            .store_flags(self.names.on_server(mailbox), &[id], &[Flag::from_iana(IanaFlag::Seen)], op)
             .map_err(|e| anyhow!("{e}"))
     }
 
@@ -560,7 +574,7 @@ impl Session {
     }
 
     fn original_once(&mut self, mailbox: &str, id: &str) -> Result<crate::compose::Original> {
-        let raw = self.client.get_message(mailbox, id).map_err(|e| anyhow!("{e}"))?;
+        let raw = self.client.get_message(self.names.on_server(mailbox), id).map_err(|e| anyhow!("{e}"))?;
         parse_original(&raw)
     }
 
@@ -572,7 +586,7 @@ impl Session {
     fn save_draft_once(&mut self, raw: Vec<u8>) -> Result<String> {
         use io_email::flag::types::{Flag, IanaFlag};
         self.client
-            .add_message(DRAFTS, &[Flag::from_iana(IanaFlag::Draft), Flag::from_iana(IanaFlag::Seen)], raw)
+            .add_message(self.names.on_server(DRAFTS), &[Flag::from_iana(IanaFlag::Draft), Flag::from_iana(IanaFlag::Seen)], raw)
             .map_err(|e| anyhow!("{e}"))
     }
 
@@ -587,7 +601,7 @@ impl Session {
     /// own move allows). Moving UIDs that already left is a no-op.
     fn move_ids_once(&mut self, from: &str, to: &str, ids: &[String]) -> Result<()> {
         for chunk in ids.chunks(MOVE_BATCH) {
-            self.raw(&[format!("SELECT {}", imap_quote(from)), format!("UID MOVE {} {}", chunk.join(","), imap_quote(to))])?;
+            self.raw(&[format!("SELECT {}", self.mbox(from)), format!("UID MOVE {} {}", chunk.join(","), self.mbox(to))])?;
         }
         Ok(())
     }
@@ -595,7 +609,7 @@ impl Session {
     /// UID of the message with `message_id` in `mailbox`, if it's there.
     pub fn find_by_message_id(&mut self, mailbox: &str, message_id: &str) -> Result<Option<String>> {
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID SEARCH HEADER Message-ID {}", imap_quote(message_id)),
         ])?;
         let text = String::from_utf8_lossy(&bytes);
@@ -612,7 +626,7 @@ impl Session {
     pub fn store_op(&mut self, mailbox: &str, ids: &[String], op: &str) -> Result<()> {
         for chunk in ids.chunks(500) {
             self.raw(&[
-                format!("SELECT {}", imap_quote(mailbox)),
+                format!("SELECT {}", self.mbox(mailbox)),
                 format!("UID STORE {} {op}", chunk.join(",")),
             ])?;
         }
@@ -627,7 +641,7 @@ impl Session {
 
     fn copy_ids_once(&mut self, from: &str, to: &str, ids: &[String]) -> Result<()> {
         for chunk in ids.chunks(MOVE_BATCH) {
-            self.raw(&[format!("SELECT {}", imap_quote(from)), format!("UID COPY {} {}", chunk.join(","), imap_quote(to))])?;
+            self.raw(&[format!("SELECT {}", self.mbox(from)), format!("UID COPY {} {}", chunk.join(","), self.mbox(to))])?;
         }
         Ok(())
     }
@@ -640,7 +654,7 @@ impl Session {
             return Ok(out);
         }
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID FETCH {} (UID X-GM-LABELS)", ids.join(",")),
         ])?;
         for line in String::from_utf8_lossy(&bytes).lines().filter(|l| l.starts_with("* ")) {
@@ -660,7 +674,7 @@ impl Session {
     /// failed or the connection broke, the label list says whether the
     /// change happened (perhaps from an earlier try).
     pub fn create_label(&mut self, name: &str) -> Result<()> {
-        match self.raw(&[format!("CREATE {}", imap_quote(name))]) {
+        match self.raw(&[format!("CREATE {}", self.mbox(name))]) {
             Ok(_) => Ok(()),
             Err(e) => if self.has_label(name).unwrap_or(false) { Ok(()) } else { Err(e) },
         }
@@ -668,7 +682,7 @@ impl Session {
 
     /// On Gmail renaming a label renames the labels nested under it too.
     pub fn rename_label(&mut self, from: &str, to: &str) -> Result<()> {
-        match self.raw(&[format!("RENAME {} {}", imap_quote(from), imap_quote(to))]) {
+        match self.raw(&[format!("RENAME {} {}", self.mbox(from), self.mbox(to))]) {
             Ok(_) => Ok(()),
             Err(e) => {
                 let done = self.has_label(to).unwrap_or(false) && !self.has_label(from).unwrap_or(true);
@@ -679,7 +693,7 @@ impl Session {
 
     /// On Gmail this removes the label; the messages stay in All Mail.
     pub fn delete_label(&mut self, name: &str) -> Result<()> {
-        match self.raw(&[format!("DELETE {}", imap_quote(name))]) {
+        match self.raw(&[format!("DELETE {}", self.mbox(name))]) {
             Ok(_) => Ok(()),
             Err(e) => if self.has_label(name).unwrap_or(true) { Err(e) } else { Ok(()) },
         }
@@ -687,7 +701,7 @@ impl Session {
 
     /// Add (or remove) a Gmail label on messages in `mailbox`.
     pub fn set_label(&mut self, mailbox: &str, ids: &[String], label: &str, on: bool) -> Result<()> {
-        let op = format!("{}X-GM-LABELS ({})", if on { "+" } else { "-" }, imap_quote(label));
+        let op = format!("{}X-GM-LABELS ({})", if on { "+" } else { "-" }, self.mbox(label));
         self.store_op(mailbox, ids, &op)
     }
 
@@ -698,7 +712,7 @@ impl Session {
         for chunk in ids.chunks(500) {
             let set = chunk.join(",");
             self.raw(&[
-                format!("SELECT {}", imap_quote(mailbox)),
+                format!("SELECT {}", self.mbox(mailbox)),
                 format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"),
                 format!("UID EXPUNGE {set}"),
             ])?;
@@ -713,7 +727,7 @@ impl Session {
         let n = self.mailbox_status(mailbox)?.exists;
         if n > 0 {
             self.raw(&[
-                format!("SELECT {}", imap_quote(mailbox)),
+                format!("SELECT {}", self.mbox(mailbox)),
                 "STORE 1:* +FLAGS.SILENT (\\Deleted)".to_string(),
                 "EXPUNGE".to_string(),
             ])?;
@@ -723,7 +737,7 @@ impl Session {
 
     /// Every UID in a mailbox (read-only).
     pub fn all_uids(&mut self, mailbox: &str) -> Result<Vec<String>> {
-        let bytes = self.raw(&[format!("EXAMINE {}", imap_quote(mailbox)), "UID SEARCH ALL".to_string()])?;
+        let bytes = self.raw(&[format!("EXAMINE {}", self.mbox(mailbox)), "UID SEARCH ALL".to_string()])?;
         let text = String::from_utf8_lossy(&bytes);
         Ok(text
             .lines()
@@ -782,7 +796,7 @@ impl Session {
     fn ensure_mailbox_once(&mut self, name: &str) -> Result<()> {
         let exists = self.mailboxes()?.iter().any(|m| m.eq_ignore_ascii_case(name));
         if !exists {
-            self.client.create_mailbox(name).map_err(|e| anyhow!("{e}"))?;
+            self.client.create_mailbox(self.names.on_server(name)).map_err(|e| anyhow!("{e}"))?;
         }
         Ok(())
     }
@@ -790,7 +804,7 @@ impl Session {
     /// UIDs in `mailbox` of messages from `email` (read-only search).
     pub fn uids_from(&mut self, mailbox: &str, email: &str) -> Result<Vec<String>> {
         let bytes = self.raw(&[
-            format!("EXAMINE {}", imap_quote(mailbox)),
+            format!("EXAMINE {}", self.mbox(mailbox)),
             format!("UID SEARCH FROM {}", imap_quote(email)),
         ])?;
         let text = String::from_utf8_lossy(&bytes);
@@ -802,7 +816,7 @@ impl Session {
         let mut out = Vec::new();
         for chunk in hits.chunks(MOVE_BATCH) {
             let bytes = self.raw(&[
-                format!("EXAMINE {}", imap_quote(mailbox)),
+                format!("EXAMINE {}", self.mbox(mailbox)),
                 format!("UID FETCH {} (UID BODY.PEEK[HEADER.FIELDS (FROM)])", chunk.join(",")),
             ])?;
             out.extend(sent_by(&parse_header_fetch(mailbox, &bytes), email));
@@ -815,7 +829,7 @@ impl Session {
     }
 
     fn delete_mailbox_once(&mut self, name: &str) -> Result<()> {
-        self.client.delete_mailbox(name).map_err(|e| anyhow!("{e}"))
+        self.client.delete_mailbox(self.names.on_server(name)).map_err(|e| anyhow!("{e}"))
     }
 
     pub fn delete_message(&mut self, mailbox: &str, id: &str) -> Result<()> {
@@ -823,7 +837,7 @@ impl Session {
     }
 
     fn delete_message_once(&mut self, mailbox: &str, id: &str) -> Result<()> {
-        self.client.delete_message(mailbox, id).map_err(|e| anyhow!("{e}"))
+        self.client.delete_message(self.names.on_server(mailbox), id).map_err(|e| anyhow!("{e}"))
     }
 
     /// Body of one message: readable text (always) and the original HTML
@@ -833,7 +847,7 @@ impl Session {
     }
 
     fn body_once(&mut self, mailbox: &str, id: &str) -> Result<(String, Option<String>, Vec<crate::model::Attachment>)> {
-        let raw = self.client.get_message(mailbox, id).map_err(|e| anyhow!("{e}"))?;
+        let raw = self.client.get_message(self.names.on_server(mailbox), id).map_err(|e| anyhow!("{e}"))?;
         let msg = mail_parser::MessageParser::default()
             .parse(&raw)
             .ok_or_else(|| anyhow!("Could not parse message"))?;
@@ -863,7 +877,7 @@ impl Session {
     }
 
     fn content_once(&mut self, mailbox: &str, id: &str) -> Result<Content> {
-        let raw = self.client.get_message(mailbox, id).map_err(|e| anyhow!("{e}"))?;
+        let raw = self.client.get_message(self.names.on_server(mailbox), id).map_err(|e| anyhow!("{e}"))?;
         Ok(parse_content(&raw))
     }
 
@@ -873,7 +887,7 @@ impl Session {
     }
 
     fn attachment_once(&mut self, mailbox: &str, id: &str, index: usize) -> Result<(String, Vec<u8>)> {
-        let raw = self.client.get_message(mailbox, id).map_err(|e| anyhow!("{e}"))?;
+        let raw = self.client.get_message(self.names.on_server(mailbox), id).map_err(|e| anyhow!("{e}"))?;
         let msg = mail_parser::MessageParser::default()
             .parse(&raw)
             .ok_or_else(|| anyhow!("Could not parse message"))?;
@@ -1073,7 +1087,7 @@ pub fn parse_gm_labels(line: &str) -> Vec<String> {
                         c => s.push(c),
                     }
                 }
-                out.push(s);
+                out.push(crate::folders::decode(&s));
             }
             _ => {
                 let mut s = String::new();
@@ -1084,7 +1098,7 @@ pub fn parse_gm_labels(line: &str) -> Vec<String> {
                     s.push(c);
                     chars.next();
                 }
-                out.push(s);
+                out.push(crate::folders::decode(&s));
             }
         }
     }
@@ -1141,6 +1155,12 @@ pub fn findable_message_id(message_id: &str) -> bool {
 
 fn one_line(command: &str) -> bool {
     !command.contains(['\r', '\n', '\0'])
+}
+
+/// A folder or label name as a quoted IMAP argument, in modified UTF-7.
+/// Gmail's own folders need `Session::mbox`, which knows their local names.
+pub fn imap_mailbox(name: &str) -> String {
+    imap_quote(&crate::folders::encode(name))
 }
 
 pub fn imap_quote(s: &str) -> String {

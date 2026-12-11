@@ -207,7 +207,7 @@ pub fn apply_actions(session: &SharedSession, mailbox: &str, id: &str, actions: 
                 s.ensure_mailbox(l)?;
                 s.copy_ids(mailbox, l, &ids)?;
             }
-            A::RemoveLabel(l) => s.store_op(mailbox, &ids, &format!("-X-GM-LABELS ({})", mail::imap_quote(l)))?,
+            A::RemoveLabel(l) => s.store_op(mailbox, &ids, &format!("-X-GM-LABELS ({})", mail::imap_mailbox(l)))?,
             A::MarkRead(on) => s.store_op(mailbox, &ids, if *on { "+FLAGS.SILENT (\\Seen)" } else { "-FLAGS.SILENT (\\Seen)" })?,
             A::Star(on) => s.store_op(mailbox, &ids, if *on { "+FLAGS.SILENT (\\Flagged)" } else { "-FLAGS.SILENT (\\Flagged)" })?,
             A::MoveTo(l) if !moved && l.eq_ignore_ascii_case(mail::SPAM) => {
