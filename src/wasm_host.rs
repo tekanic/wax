@@ -38,6 +38,12 @@ const MEMORY: usize = 64 << 20;
 const TABLE_ELEMENTS: usize = 100_000;
 const HOST_CALLS: u32 = 20_000;
 const STORAGE_BYTES: usize = 1 << 20;
+/// Wall-clock time one call may take. Fuel counts only the plugin's own
+/// instructions, not time spent waiting on host calls such as IMAP
+/// fetches, so this bounds a plugin that keeps asking for slow ones.
+const RUN_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the engine's epoch ticks; RUN_TIME is counted in these.
+const TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
 pub fn plugins_dir() -> PathBuf {
     crate::files::config_dir().join("plugins")
@@ -79,12 +85,16 @@ struct State {
     store: Option<crate::SharedStore>,
     arrival: Arrival,
     host_calls: u32,
+    /// When this call's RUN_TIME is up.
+    deadline: std::time::Instant,
 }
 
 impl State {
+    /// Count a host call; false once the call has made too many or run
+    /// out of time, so a plugin can't keep Wax fetching mail for it.
     fn spend(&mut self) -> bool {
         self.host_calls += 1;
-        self.host_calls <= HOST_CALLS
+        self.host_calls <= HOST_CALLS && std::time::Instant::now() < self.deadline
     }
 }
 
@@ -320,7 +330,17 @@ impl Host {
     pub fn new() -> Result<Self> {
         let mut config = Config::new();
         config.consume_fuel(true);
+        config.epoch_interruption(true);
         let engine = w(Engine::new(&config))?;
+        // Tick the epoch for RUN_TIME; the thread ends with the engine.
+        let weak = engine.weak();
+        std::thread::Builder::new().name("plugin-clock".into()).spawn(move || loop {
+            std::thread::sleep(TICK);
+            match weak.upgrade() {
+                Some(engine) => engine.increment_epoch(),
+                None => break,
+            }
+        })?;
         let mut linker: Linker<State> = Linker::new(&engine);
         w(wasmtime_wasi::p2::add_to_linker_sync(&mut linker))?;
         w(Plugin_::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s))?;
@@ -381,10 +401,12 @@ impl Host {
             store: self.store.clone(),
             arrival: self.arrival.clone(),
             host_calls: 0,
+            deadline: std::time::Instant::now() + RUN_TIME,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
         w(store.set_fuel(FUEL))?;
+        store.set_epoch_deadline((RUN_TIME.as_millis() / TICK.as_millis()) as u64);
         let bindings = w(Plugin_::instantiate(&mut store, component, &self.linker))?;
         let out = w(f(&bindings, &mut store))?;
         Ok((out, std::mem::take(&mut store.data_mut().logs)))
@@ -404,7 +426,7 @@ impl Host {
             }
             Err(e) => {
                 let why = format!("{e:#}");
-                let overran = why.contains("all fuel consumed");
+                let overran = why.contains("all fuel consumed") || why.contains("interrupt");
                 if overran && self.plugins[i].overruns < MAX_OVERRUNS {
                     self.plugins[i].overruns += 1;
                     problems.push(format!("{} ran out of time on one message and skipped it", name));
