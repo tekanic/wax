@@ -337,9 +337,7 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
             Ok((mut s, _)) => {
                 s.set_nonblocking(false)?;
                 s.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let mut buf = [0u8; 8192];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let params = callback_params(&String::from_utf8_lossy(&buf[..n]));
+                let params = callback_params(&read_request_line(&mut s));
                 // Browsers also ask for /favicon.ico and the like.
                 if params.contains_key("code") || params.contains_key("error") {
                     break (s, params);
@@ -405,6 +403,22 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
     result
 }
 
+
+/// The first line of an HTTP request ("GET /?code=… HTTP/1.1"), which holds
+/// what Google sent back. One read can return part of it: the browser may
+/// send the request in pieces, so read until the line ends.
+fn read_request_line(s: &mut impl std::io::Read) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !got.windows(2).any(|w| w == b"\r\n") && got.len() < 16 * 1024 {
+        match s.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+        }
+    }
+    let text = String::from_utf8_lossy(&got);
+    text.split("\r\n").next().unwrap_or("").to_string()
+}
 #[cfg(test)]
 mod tests {
     use super::{auth_url, callback_params, id_claims, is_signed_out, mark_signed_in, mark_signed_out, parse_client, pkce_challenge, signed_out};
@@ -445,4 +459,26 @@ mod tests {
         assert!(parse_client(r#"{"installed":{"client_id":"nope"}}"#).is_err());
         assert!(parse_client(r#"{"web":{"client_id":"1-x.apps.googleusercontent.com","client_secret":"s"}}"#).is_err());
     }
+
+    #[test]
+    fn reads_a_callback_sent_in_pieces() {
+        struct Pieces(Vec<&'static [u8]>);
+        impl std::io::Read for Pieces {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let p = self.0.remove(0);
+                buf[..p.len()].copy_from_slice(p);
+                Ok(p.len())
+            }
+        }
+        let mut s = Pieces(vec![b"GET /?code=4%2Fab", b"c&state=xyz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"]);
+        let line = super::read_request_line(&mut s);
+        assert_eq!(line, "GET /?code=4%2Fabc&state=xyz HTTP/1.1");
+        let params = super::callback_params(&line);
+        assert_eq!(params.get("code").map(String::as_str), Some("4/abc"));
+        assert_eq!(params.get("state").map(String::as_str), Some("xyz"));
+    }
+
 }
