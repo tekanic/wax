@@ -327,6 +327,9 @@ fn normalize(keys: &str) -> String {
     keys.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+/// Split a keymap line into keys and action at the `=` after the keys. A
+/// quoted key can itself be "=" (`"cmd-=" = zoom_in`), so a quoted key is
+/// read to its closing quote first.
 fn split_binding(line: &str) -> Option<(&str, &str)> {
     let Some(quoted) = line.strip_prefix('"') else { return line.split_once('=') };
     let end = quoted.find('"')? + 2;

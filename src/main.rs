@@ -1272,6 +1272,8 @@ impl MailApp {
         true
     }
 
+    /// True (and says so) while a message is in its undo window or being
+    /// sent: opening another composer then could replace the one sending.
     fn busy_sending(&mut self, cx: &mut Context<Self>) -> bool {
         let busy = self.pending_send.is_some() || self.after_send == Some(AfterSend::Sending);
         if busy {

@@ -235,6 +235,8 @@ pub fn apply_actions(session: &SharedSession, mailbox: &str, id: &str, actions: 
     Ok((moved, notes))
 }
 
+/// Whether a plugin may add or move mail to `label`: a label of your own,
+/// never the Inbox or one of Gmail's system folders (Trash, Sent, ...).
 pub fn plugin_label_ok(label: &str) -> bool {
     let lower = label.trim().to_ascii_lowercase();
     !lower.is_empty()

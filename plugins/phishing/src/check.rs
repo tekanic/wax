@@ -279,6 +279,9 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> impl Iterator<Item
     headers.iter().filter(move |(k, _)| k.to_lowercase() == name).map(|(_, v)| v.as_str())
 }
 
+/// Gmail found the From domain forged: its own Authentication-Results say
+/// DMARC failed. Checked before trusting a known sender, since a forged
+/// From looks exactly like someone you know.
 pub fn spoofed(headers: &[(String, String)]) -> bool {
     header(headers, "authentication-results")
         .map(str::to_lowercase)

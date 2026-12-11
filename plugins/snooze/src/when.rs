@@ -39,6 +39,8 @@ pub fn weekday(days: i64) -> i64 {
     (days + 4).rem_euclid(7)
 }
 
+/// Days from `days` (days since the epoch) to the next Monday: 7 on a
+/// Monday, so "next week" is never tomorrow.
 pub fn to_next_monday(days: i64) -> i64 {
     match (8 - weekday(days)).rem_euclid(7) {
         0 => 7,

@@ -235,6 +235,8 @@ pub fn parse_addresses(field: &str) -> Result<Vec<(String, String)>> {
     split_addresses(field).iter().map(|p| parse_address(p)).collect()
 }
 
+/// Split an address field at commas and semicolons outside quotes, so
+/// "Doe, Jane" <j@x.com> stays one address.
 fn split_addresses(field: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_quotes = false;
@@ -257,6 +259,7 @@ fn split_addresses(field: &str) -> Vec<String> {
     parts.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
 }
 
+/// One "Name <a@b.c>" or bare "a@b.c" as (name, email).
 fn parse_address(part: &str) -> Result<(String, String)> {
     let (name, email) = match (part.rfind('<'), part.rfind('>')) {
         (Some(a), Some(b)) if a < b => (part[..a].trim().trim_matches('"').trim().to_string(), part[a + 1..b].trim().to_string()),

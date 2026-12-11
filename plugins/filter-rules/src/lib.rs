@@ -166,6 +166,8 @@ impl Guest for FilterRules {
 
 export!(FilterRules);
 
+/// The texts a "from"/"to" rule matches against: each address, and each
+/// display name unless it holds an @ (a name can claim any address).
 fn matchable(list: &[wax::plugin::types::Address]) -> Vec<String> {
     let mut out = Vec::new();
     for a in list {

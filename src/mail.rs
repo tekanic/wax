@@ -135,6 +135,7 @@ pub struct Session {
     names: crate::folders::Names,
     /// The account it's logged in to; stamped on every message it returns.
     pub account: String,
+    /// A command was sent and its reply wasn't read to the end.
     out_of_step: bool,
 }
 
@@ -147,6 +148,9 @@ impl Session {
         Ok(())
     }
 
+    /// Log in again if an earlier command was cut off before its reply
+    /// ended: the rest of that reply would otherwise be read as the answer
+    /// to the next command.
     fn back_in_step(&mut self) -> Result<()> {
         if self.out_of_step {
             self.reconnect()?;
@@ -1231,11 +1235,15 @@ fn ensure_trash_or_spam(mailbox: &str) -> Result<()> {
     }
 }
 
+/// Whether a Message-ID can be searched for safely: not empty, and nothing
+/// that would break out of the quoted search term.
 pub fn findable_message_id(message_id: &str) -> bool {
     let id = message_id.trim().trim_start_matches('<').trim_end_matches('>');
     !id.is_empty() && !id.contains(['"', '\\', '\r', '\n'])
 }
 
+/// No CR, LF or NUL: text from a message or a plugin can't end our IMAP
+/// command early and start one of its own.
 fn one_line(command: &str) -> bool {
     !command.contains(['\r', '\n', '\0'])
 }
@@ -1397,6 +1405,9 @@ fn parse_header_fetch(mailbox: &str, bytes: &[u8]) -> Vec<Envelope> {
     out
 }
 
+/// IDs of the messages whose From address is exactly `email`. Gmail's
+/// FROM search also matches display names and parts of addresses, so its
+/// results are checked against the headers.
 fn sent_by(list: &[Envelope], email: &str) -> Vec<String> {
     list.iter().filter(|e| e.from_email.trim().eq_ignore_ascii_case(email.trim())).map(|e| e.id.clone()).collect()
 }

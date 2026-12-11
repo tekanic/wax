@@ -153,11 +153,15 @@ fn cache() -> &'static Mutex<HashMap<String, (String, Instant)>> {
     C.get_or_init(Default::default)
 }
 
+/// One lock per account, held while refreshing its token, so callers that
+/// arrive meanwhile wait and reuse the new token instead of each asking
+/// Google for one.
 fn refreshing(email: &str) -> std::sync::Arc<Mutex<()>> {
     static R: OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = OnceLock::new();
     R.get_or_init(Default::default).locked().entry(email.to_string()).or_default().clone()
 }
 
+/// The account's access token, if one is cached and not about to expire.
 fn cached(email: &str) -> Option<String> {
     cache().locked().get(email).filter(|(_, until)| Instant::now() < *until).map(|(t, _)| t.clone())
 }

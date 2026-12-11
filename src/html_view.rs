@@ -152,6 +152,11 @@ fn prepare(html: &str, allow_images: bool) -> String {
     format!("{doctype}<html><head><meta charset=\"utf-8\">{csp}{BASE_STYLE}{rest}")
 }
 
+/// Rename every `http-equiv` in the message, so no `<meta http-equiv>` in
+/// the mail can override our Content-Security-Policy or redirect the view.
+/// Blunt on purpose: it also changes the word in visible text, which is
+/// rare and harmless, while parsing HTML to find only real attributes is
+/// where tricks hide.
 fn defuse(html: &str) -> String {
     const NAME: &str = "http-equiv";
     let lower = html.to_ascii_lowercase();
@@ -167,6 +172,9 @@ fn defuse(html: &str) -> String {
     out
 }
 
+/// Navigation the viewer allows: the message itself and anchors within it.
+/// Everything else (links, redirects, forms) opens in the browser or not
+/// at all.
 fn stays_in_view(url: &str) -> bool {
     url == "about:blank" || url.starts_with("about:blank#")
 }
