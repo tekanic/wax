@@ -1772,6 +1772,16 @@ impl MailApp {
     fn undo_send(&mut self, _: &UndoSend, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping the pending task cancels the send.
         let Some(pending) = self.pending_send.take() else {
+            if let Some(after) = self.after_send {
+                self.status = match after {
+                    AfterSend::Sending => "Too late to undo: it's already on its way",
+                    AfterSend::Sent => "Too late to undo: it's already sent",
+                }
+                .into();
+                self.status_is_error = false;
+                cx.notify();
+                return;
+            }
             // Otherwise undo the newest Sweep decision or archive/delete.
             let sweep_newer = match (self.pending_sweep.last(), self.pending_bulk.last()) {
                 (Some(s), Some(b)) => s.deadline >= b.deadline,
