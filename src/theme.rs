@@ -87,7 +87,7 @@ pub fn hex(s: &str) -> Option<Rgba> {
         6 => Some(Rgba { r: n(0)?, g: n(2)?, b: n(4)?, a: 1. }),
         8 => Some(Rgba { r: n(0)?, g: n(2)?, b: n(4)?, a: n(6)? }),
         3 => {
-            let d = |i: usize| u8::from_str_radix(&h[i..i + 1].repeat(2), 16).ok().map(|v| v as f32 / 255.);
+            let d = |i: usize| u8::from_str_radix(&h.get(i..i + 1)?.repeat(2), 16).ok().map(|v| v as f32 / 255.);
             Some(Rgba { r: d(0)?, g: d(1)?, b: d(2)?, a: 1. })
         }
         _ => None,
@@ -315,6 +315,13 @@ pub fn sync_components(cx: &mut gpui_kit::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn odd_colours_are_refused_not_fatal() {
+        assert!(hex("#é1").is_none());
+        assert!(hex("#1é").is_none());
+        assert!(hex("#fff").is_some());
+    }
 
     #[test]
     fn built_in_themes_load_and_read_well() {
