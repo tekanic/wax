@@ -73,8 +73,12 @@ fn unquote(s: &str) -> String {
     s.trim_matches('"').to_string()
 }
 
-/// `2026/01/31`, `2026-01-31` or `01/31/2026`, as local midnight.
+/// `2026/01/31`, `2026-01-31` or `01/31/2026` as local midnight, or Unix
+/// seconds as Gmail also takes them.
 fn date(s: &str) -> Option<i64> {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse().ok();
+    }
     let s = s.replace('-', "/");
     let d = NaiveDate::parse_from_str(&s, "%Y/%m/%d")
         .or_else(|_| NaiveDate::parse_from_str(&s, "%m/%d/%Y"))
@@ -156,14 +160,19 @@ pub fn parse(text: &str, now: i64) -> Query {
     q
 }
 
-/// The query as Gmail takes it: dates written with dashes become slashes.
+/// The query as Gmail takes it. A date becomes Unix seconds at local
+/// midnight: Gmail reads a bare date in Pacific time, and the cache in
+/// yours, so near midnight the two would disagree about a message.
 pub fn for_gmail(text: &str) -> String {
     tokens(text)
         .into_iter()
         .filter(|t| !unfinished(t))
         .map(|t| match t.split_once(':') {
             Some((op, value)) if matches!(op.trim_start_matches('-').to_ascii_lowercase().as_str(), "after" | "before") => {
-                format!("{op}:{}", value.replace('-', "/"))
+                match date(value) {
+                    Some(ts) => format!("{op}:{ts}"),
+                    None => t, // not a date: Gmail can say so
+                }
             }
             _ => t,
         })
@@ -298,8 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn gmail_gets_slashed_dates() {
-        assert_eq!(for_gmail("from:ana after:2026-01-31 -before:2026-02-28"), "from:ana after:2026/01/31 -before:2026/02/28");
+    fn gmail_gets_the_same_instants_as_the_cache() {
+        let (jan31, feb28) = (date("2026/01/31").unwrap(), date("2026-02-28").unwrap());
+        assert_eq!(
+            for_gmail("from:ana after:2026-01-31 -before:02/28/2026"),
+            format!("from:ana after:{jan31} -before:{feb28}")
+        );
+        assert_eq!(parse(&for_gmail("after:2026/01/31"), NOW).clauses[0].cond, Cond::After(jan31), "seconds read back the same");
+        assert_eq!(for_gmail("after:soon"), "after:soon");
         assert_eq!(for_gmail("a-b \"x  y\""), "a-b \"x  y\"");
     }
 
