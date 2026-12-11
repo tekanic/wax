@@ -409,6 +409,9 @@ struct MailApp {
     /// The plugins as last seen, for the UI thread: background runs hold
     /// `wasm`'s lock across IMAP fetches, so the UI never waits on it.
     plugin_rows: std::cell::RefCell<Vec<wasm_host::PluginRow>>,
+    /// Counts folder opens, so a slow fetch that finishes after a newer
+    /// one (open A, then B, then A again) doesn't replace its result.
+    open_gen: u64,
     warnings: std::collections::HashMap<(String, String), Vec<String>>,
     opened_checks: std::collections::HashSet<(String, String)>,
     scan: Option<plugin_checks::Scan>,
@@ -552,6 +555,7 @@ impl MailApp {
             config_seen: Default::default(),
             wasm: None,
             plugin_rows: Default::default(),
+            open_gen: 0,
             settings: settings::Settings::default(),
             signatures: Vec::new(),
             identities: Vec::new(),
@@ -2530,6 +2534,8 @@ impl MailApp {
         let Some(session) = self.session.clone() else { return };
         let store = self.store.clone();
         let opened_in = acct.clone();
+        self.open_gen += 1;
+        let generation = self.open_gen;
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mailbox = item.name.to_string();
             let result = cx
@@ -2549,6 +2555,9 @@ impl MailApp {
             this.update(cx, |this, cx| {
                 if this.unified || this.account != opened_in || this.active().map(|m| &m.name) != Some(&item.name) || !this.query.is_empty() {
                     return; // user moved on
+                }
+                if this.open_gen != generation {
+                    return; // a newer open of this folder will answer
                 }
                 match result {
                     Ok(list) => {
