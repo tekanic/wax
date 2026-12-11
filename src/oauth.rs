@@ -152,6 +152,15 @@ fn cache() -> &'static Mutex<HashMap<String, (String, Instant)>> {
     C.get_or_init(Default::default)
 }
 
+fn refreshing(email: &str) -> std::sync::Arc<Mutex<()>> {
+    static R: OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = OnceLock::new();
+    R.get_or_init(Default::default).lock().unwrap().entry(email.to_string()).or_default().clone()
+}
+
+fn cached(email: &str) -> Option<String> {
+    cache().lock().unwrap().get(email).filter(|(_, until)| Instant::now() < *until).map(|(t, _)| t.clone())
+}
+
 fn post_form(url: &str, form: &[(&str, &str)]) -> Result<serde_json::Value> {
     let resp = ureq::post(url).timeout(Duration::from_secs(30)).send_form(form);
     let text = match resp {
@@ -195,10 +204,13 @@ fn remember(email: &str, v: &serde_json::Value) -> Option<String> {
 /// token when needed.
 pub fn access_token(email: &str) -> Result<String> {
     let key = email.to_lowercase();
-    if let Some((t, until)) = cache().lock().unwrap().get(&key) {
-        if Instant::now() < *until {
-            return Ok(t.clone());
-        }
+    if let Some(t) = cached(&key) {
+        return Ok(t);
+    }
+    let lock = refreshing(&key);
+    let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = cached(&key) {
+        return Ok(t);
     }
     let client = load_client().ok_or_else(|| anyhow!("Google sign-in isn't set up: choose the client file in Settings → Accounts"))?;
     let Some(refresh) = keychain_get(&key) else {
@@ -210,6 +222,9 @@ pub fn access_token(email: &str) -> Result<String> {
         &[("client_id", &client.id), ("client_secret", &client.secret), ("refresh_token", &refresh), ("grant_type", "refresh_token")],
     )
     .map_err(|e| match e.downcast_ref::<TokenError>() {
+        Some(t) if t.code == "invalid_grant" && keychain_get(&key).as_deref() != Some(refresh.as_str()) => {
+            anyhow!("{email} was signed in again while an older sign-in was being renewed; try again")
+        }
         Some(t) if t.code == "invalid_grant" => {
             keychain_delete(&key);
             cache().lock().unwrap().remove(&key);
