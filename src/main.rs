@@ -40,6 +40,7 @@ mod reminders;
 mod rules;
 mod store;
 mod settings;
+mod search;
 mod signature;
 mod sweep;
 mod table;
@@ -364,6 +365,8 @@ struct MailApp {
     query: String,
     /// A Gmail-side search for `query` is in flight.
     server_searching: bool,
+    /// The search box has focus: show the filter chips.
+    search_focused: bool,
     /// The folder has older messages than the ones listed.
     has_more: bool,
     loading_more: bool,
@@ -470,11 +473,16 @@ impl MailApp {
             }
             state
         });
-        let subscription = cx.subscribe_in(&search, window, |this, state, event, _window, cx| {
-            if let InputEvent::Change = event {
+        let subscription = cx.subscribe_in(&search, window, |this, state, event, _window, cx| match event {
+            InputEvent::Change => {
                 let query = state.read(cx).value().trim().to_string();
                 this.run_search(query, cx);
             }
+            InputEvent::Focus | InputEvent::Blur => {
+                this.search_focused = matches!(event, InputEvent::Focus);
+                cx.notify();
+            }
+            _ => {}
         });
 
         let pending = cx.observe_pending_input(window, |_, _, cx| cx.notify());
@@ -528,6 +536,7 @@ impl MailApp {
             search,
             query: String::new(),
             server_searching: false,
+            search_focused: false,
             has_more: false,
             loading_more: false,
             sync_note: None,
@@ -938,7 +947,7 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let hits = session.locked().search(&mailbox, &q, SERVER_SEARCH_LIMIT)?;
+                    let hits = session.locked().search(&mailbox, &search::for_gmail(&q), SERVER_SEARCH_LIMIT)?;
                     let Some(store) = store else { return anyhow::Ok(hits) };
                     let mut store = store.locked();
                     store.upsert_envelopes(&a, &hits)?;
@@ -976,6 +985,72 @@ impl MailApp {
         }
         merged.sort_by(|a, b| b.ts.cmp(&a.ts));
         self.set_envelopes(merged, cx);
+    }
+
+    /// Put `text` in the search box, keep it focused and search for it.
+    fn set_search_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| {
+            state.set_value(text.clone(), window, cx);
+            state.focus(window, cx);
+        });
+        self.run_search(text.trim().to_string(), cx);
+    }
+
+    /// Quick filters under the search box while it's in use: each chip adds
+    /// or removes a Gmail search word, so the text stays the whole query.
+    fn render_search_filters(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let text = self.search.read(cx).value().to_string();
+        if !self.search_focused && text.trim().is_empty() {
+            return None;
+        }
+        let chip = |id: SharedString, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .h(px(22.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded_full()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .when(on, |d| d.bg(pal().selected).border_color(pal().accent).text_color(pal().text))
+                .when(!on, |d| d.border_color(pal().border).text_color(pal().subtle).hover(|d| d.bg(pal().hover).text_color(pal().text)))
+                .child(label)
+        };
+        // Mouse down, not click: the press takes focus from the search box,
+        // which would hide the chips before a click could finish.
+        let mut row = div().flex().flex_wrap().gap_1();
+        for &(label, prefix) in search::PREFIXES {
+            row = row.child(chip(format!("search-{prefix}").into(), label, false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let text = search::add_prefix(&this.search.read(cx).value(), prefix);
+                    this.set_search_text(text, window, cx);
+                }),
+            ));
+        }
+        for &(label, word) in search::CHIPS {
+            row = row.child(chip(format!("search-{word}").into(), label, search::has_word(&text, word)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let text = search::toggle_word(&this.search.read(cx).value(), word);
+                    this.set_search_text(text, window, cx);
+                }),
+            ));
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(row)
+                .when(text.trim().is_empty(), |d| {
+                    d.child(div().px_1().text_xs().text_color(pal().muted).font_family("Menlo").child(search::HELP))
+                }),
+        )
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3683,6 +3758,7 @@ impl MailApp {
                             .border_color(pal().search_border)
                             .text_color(pal().text),
                     )
+                    .children(self.render_search_filters(cx))
                     .child(
                         div()
                             .px_1()

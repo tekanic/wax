@@ -23,6 +23,12 @@ sandboxed WebAssembly plugin you choose.
 - Conversations: one row per thread, your replies included; archive, delete,
   read and labels act on the whole thread. Or one row per message, if you
   prefer.
+- Search with Gmail's filters: `from:`, `to:`, `subject:`, `has:attachment`,
+  `filename:pdf`, `is:unread`, `is:starred`, `after:2026/01/31`, `before:`,
+  `newer_than:7d`, `"exact phrase"`, and `-` to leave something out. Chips
+  under the search box add the common ones. The cache answers at once and
+  Gmail fills in the rest; anything only Gmail understands (`label:`, `OR`,
+  `larger:` …) goes straight to Gmail.
 - Show all mail or only unread, newest or oldest first.
 - All Inboxes and All Sent across accounts; search in Sent matches who you
   wrote to, the subject and the text.

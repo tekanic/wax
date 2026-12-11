@@ -758,30 +758,62 @@ impl Store {
 
     /// `search`, limited to one folder when `mailbox` is set (Sent).
     pub fn search_in(&self, account: &str, mailbox: Option<&str>, query: &str, limit: u32) -> Result<Vec<Envelope>> {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|t| format!("%{}%", t.replace('%', "").replace('_', "")))
-            .collect();
-        if terms.is_empty() {
+        use crate::search::{Cond, Field};
+        let q = crate::search::parse(query, chrono::Utc::now().timestamp());
+        // Wrong matches are worse than waiting for Gmail.
+        if q.clauses.is_empty() || q.gmail_only {
             return Ok(Vec::new());
         }
+        let like = |t: &str| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         let mut sql = format!(
             "SELECT {ENVELOPE_COLUMNS} FROM envelopes e
              LEFT JOIN bodies b ON b.account = e.account AND b.mailbox = e.mailbox AND b.id = e.id
              WHERE e.account = ?1 AND (?2 IS NULL OR e.mailbox = ?2)"
         );
-        for i in 0..terms.len() {
-            let p = i + 3;
-            sql.push_str(&format!(
-                " AND (e.subject LIKE ?{p} OR e.from_name LIKE ?{p} OR e.from_email LIKE ?{p}
-                      OR e.to_list LIKE ?{p} OR e.preview LIKE ?{p} OR b.body LIKE ?{p})"
-            ));
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        for clause in &q.clauses {
+            let p = values.len() + 3;
+            let has = |col: &str| format!("COALESCE({col}, '') LIKE ?{p} ESCAPE '\\'");
+            let test = match &clause.cond {
+                Cond::Text(field, t) => {
+                    values.push(like(t).into());
+                    match field {
+                        Field::Any => ["e.subject", "e.from_name", "e.from_email", "e.to_list", "e.preview", "b.body"]
+                            .map(has)
+                            .join(" OR "),
+                        Field::From => format!("{} OR {}", has("e.from_name"), has("e.from_email")),
+                        Field::To => has("e.to_list"),
+                        Field::Subject => has("e.subject"),
+                        Field::Filename => has("b.files"),
+                    }
+                }
+                Cond::HasAttachment => "COALESCE(b.files, '') != ''".into(),
+                Cond::Unread => "e.unread != 0".into(),
+                Cond::Starred => "(COALESCE(e.flags, 0) & 1) != 0".into(),
+                Cond::Important => "(COALESCE(e.flags, 0) & 2) != 0".into(),
+                Cond::After(ts) => {
+                    values.push((*ts).into());
+                    format!("e.ts >= ?{p}")
+                }
+                Cond::Before(ts) => {
+                    values.push((*ts).into());
+                    format!("e.ts < ?{p}")
+                }
+            };
+            // Attachments are known once the body is cached; until then a
+            // message can't be said to lack one.
+            let known = matches!(clause.cond, Cond::HasAttachment | Cond::Text(Field::Filename, _));
+            sql.push_str(&match (clause.negated, known) {
+                (false, _) => format!(" AND ({test})"),
+                (true, false) => format!(" AND NOT ({test})"),
+                (true, true) => format!(" AND b.body IS NOT NULL AND NOT ({test})"),
+            });
         }
         sql.push_str(" ORDER BY e.ts DESC LIMIT 2000");
         let mut stmt = self.conn.prepare(&sql)?;
         let mut args: Vec<&dyn rusqlite::ToSql> = vec![&account, &mailbox];
-        for t in &terms {
-            args.push(t);
+        for v in &values {
+            args.push(v);
         }
         let rows = stmt.query_map(args.as_slice(), row_to_envelope)?;
         let mut seen = HashSet::new();
@@ -988,6 +1020,45 @@ mod thread_tests {
         let dir = std::env::temp_dir().join(format!("wax-store-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         Store::open_at(&dir.join("cache.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn search_filters() {
+        let store = scratch("filters");
+        let me = "me@x.com";
+        let mut a = envelope("INBOX", "1", "ann@shop.com");
+        a.subject = "Invoice 42".into();
+        a.ts = 1_700_000_000; // Nov 2023
+        a.unread = false;
+        a.starred = true;
+        let mut b = envelope("INBOX", "2", "bob@x.com");
+        b.to = vec![("Ann Lee".into(), "ann@shop.com".into())];
+        b.ts = 1_800_000_000; // Jan 2027
+        let c = envelope("INBOX", "3", "cy@x.com"); // body never fetched
+        store.upsert_envelopes_ref(me, &[a, b, c]).unwrap();
+        let pdf = crate::model::Attachment { name: "invoice_42.pdf".into(), mime: "application/pdf".into(), size: 9 };
+        store.save_body(me, "INBOX", "1", "see attached, 100% due", None, "", &[pdf]).unwrap();
+        store.save_body(me, "INBOX", "2", "no files here", None, "", &[]).unwrap();
+        let found = |q: &str| {
+            let mut ids = store.search_in(me, None, q, 10).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+        assert_eq!(found("from:ann"), ["1"]);
+        assert_eq!(found("to:ann"), ["2"]);
+        assert_eq!(found("ann"), ["1", "2"]);
+        assert_eq!(found("subject:invoice"), ["1"]);
+        assert_eq!(found("has:attachment"), ["1"]);
+        assert_eq!(found("filename:pdf"), ["1"]);
+        assert_eq!(found("-has:attachment"), ["2"], "a message whose body isn't cached may have one");
+        assert_eq!(found("is:unread"), ["2", "3"]);
+        assert_eq!(found("is:read is:starred"), ["1"]);
+        assert_eq!(found("\"100% due\""), ["1"]);
+        assert!(found("50%").is_empty(), "% is a character, not a wildcard");
+        assert_eq!(found("after:2020/01/01 -from:cy"), ["1", "2"]);
+        assert_eq!(found("after:2024/01/01"), ["2"]);
+        assert_eq!(found("before:2024/01/01"), ["1", "3"]);
+        assert!(found("label:work").is_empty(), "left to Gmail");
     }
 
     #[test]
