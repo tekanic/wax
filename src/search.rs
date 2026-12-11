@@ -95,9 +95,20 @@ fn age(s: &str) -> Option<i64> {
     })
 }
 
+/// Operators that take a value. One still waiting for its value (`from:`
+/// just added by a chip) is left out until something is typed after it.
+const VALUED: &[&str] = &[
+    "from", "to", "cc", "bcc", "subject", "filename", "has", "is", "after", "before", "newer_than", "older_than",
+    "label", "in", "category", "larger", "smaller", "list", "deliveredto", "rfc822msgid",
+];
+
+fn unfinished(word: &str) -> bool {
+    word.trim_start_matches('-').strip_suffix(':').is_some_and(|op| VALUED.contains(&op.to_ascii_lowercase().as_str()))
+}
+
 pub fn parse(text: &str, now: i64) -> Query {
     let mut q = Query::default();
-    for token in tokens(text) {
+    for token in tokens(text).into_iter().filter(|t| !unfinished(t)) {
         let (negated, word) = match token.strip_prefix('-') {
             Some(rest) if !rest.is_empty() => (true, rest),
             _ => (false, token.as_str()),
@@ -149,6 +160,7 @@ pub fn parse(text: &str, now: i64) -> Query {
 pub fn for_gmail(text: &str) -> String {
     tokens(text)
         .into_iter()
+        .filter(|t| !unfinished(t))
         .map(|t| match t.split_once(':') {
             Some((op, value)) if matches!(op.trim_start_matches('-').to_ascii_lowercase().as_str(), "after" | "before") => {
                 format!("{op}:{}", value.replace('-', "/"))
@@ -184,6 +196,9 @@ pub fn toggle_word(text: &str, word: &str) -> String {
     if words.iter().any(|t| t.eq_ignore_ascii_case(word)) {
         words.retain(|t| !t.eq_ignore_ascii_case(word));
     } else {
+        // Its opposite (-is:unread for is:unread) would leave nothing to match.
+        let opposite = format!("-{word}");
+        words.retain(|t| !t.eq_ignore_ascii_case(&opposite));
         if word.starts_with("newer_than:") {
             words.retain(|t| !t.to_ascii_lowercase().starts_with("newer_than:"));
         }
@@ -288,5 +303,15 @@ mod tests {
         assert_eq!(add_prefix("ana", "from:"), "ana from:");
         assert_eq!(add_prefix("ana from:", "from:"), "ana from:");
         assert_eq!(add_prefix("", "to:"), "to:");
+        assert_eq!(toggle_word("a -is:unread", "is:unread"), "a is:unread");
+    }
+
+    #[test]
+    fn an_operator_without_its_value_waits() {
+        assert_eq!(parse("ana from:", NOW).clauses, vec![text(Field::Any, "ana")]);
+        assert!(parse("from:", NOW).clauses.is_empty());
+        assert!(!parse("-to:", NOW).gmail_only);
+        assert_eq!(for_gmail("ana from:"), "ana");
+        assert_eq!(for_gmail("from:"), "");
     }
 }

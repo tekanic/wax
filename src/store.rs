@@ -784,6 +784,7 @@ impl Store {
                         Field::From => format!("{} OR {}", has("e.from_name"), has("e.from_email")),
                         Field::To => has("e.to_list"),
                         Field::Subject => has("e.subject"),
+                        // Narrowed to file names below; this also matches types and sizes.
                         Field::Filename => has("b.files"),
                     }
                 }
@@ -800,13 +801,18 @@ impl Store {
                     format!("e.ts < ?{p}")
                 }
             };
-            // Attachments are known once the body is cached; until then a
-            // message can't be said to lack one.
-            let known = matches!(clause.cond, Cond::HasAttachment | Cond::Text(Field::Filename, _));
-            sql.push_str(&match (clause.negated, known) {
-                (false, _) => format!(" AND ({test})"),
-                (true, false) => format!(" AND NOT ({test})"),
-                (true, true) => format!(" AND b.body IS NOT NULL AND NOT ({test})"),
+            // Body text and attachments are known once the body is cached;
+            // until then a message can't be said to lack a word or a file.
+            let needs_body = matches!(clause.cond, Cond::HasAttachment | Cond::Text(Field::Filename | Field::Any, _));
+            sql.push_str(&match (clause.negated, needs_body, &clause.cond) {
+                (false, _, _) => format!(" AND ({test})"),
+                // Which file names match is decided below.
+                (true, _, Cond::Text(Field::Filename, _)) => {
+                    values.pop(); // its pattern isn't used in SQL
+                    " AND b.body IS NOT NULL".to_string()
+                }
+                (true, false, _) => format!(" AND NOT ({test})"),
+                (true, true, _) => format!(" AND b.body IS NOT NULL AND NOT ({test})"),
             });
         }
         sql.push_str(" ORDER BY e.ts DESC LIMIT 2000");
@@ -818,7 +824,18 @@ impl Store {
         let rows = stmt.query_map(args.as_slice(), row_to_envelope)?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for e in rows.filter_map(|r| r.ok()) {
+        let filenames: Vec<(bool, String)> = q
+            .clauses
+            .iter()
+            .filter_map(|c| match &c.cond {
+                Cond::Text(Field::Filename, t) => Some((c.negated, t.to_lowercase())),
+                _ => None,
+            })
+            .collect();
+        let names_fit = |e: &Envelope| {
+            filenames.iter().all(|(negated, t)| e.attachments.iter().any(|a| a.name.to_lowercase().contains(t)) != *negated)
+        };
+        for e in rows.filter_map(|r| r.ok()).filter(|e| names_fit(e)) {
             let key = e.message_id.clone().unwrap_or_else(|| format!("{}/{}", e.mailbox, e.id));
             if seen.insert(key) {
                 out.push(e);
@@ -1050,6 +1067,11 @@ mod thread_tests {
         assert_eq!(found("subject:invoice"), ["1"]);
         assert_eq!(found("has:attachment"), ["1"]);
         assert_eq!(found("filename:pdf"), ["1"]);
+        assert_eq!(found("filename:invoice_42"), ["1"]);
+        assert!(found("filename:9").is_empty(), "the size isn't part of the name");
+        assert!(found("filename:application").is_empty(), "nor is the type");
+        assert_eq!(found("-filename:pdf"), ["2"]);
+        assert_eq!(found("-invoice"), ["2"], "a message whose body isn't cached may contain it");
         assert_eq!(found("-has:attachment"), ["2"], "a message whose body isn't cached may have one");
         assert_eq!(found("is:unread"), ["2", "3"]);
         assert_eq!(found("is:read is:starred"), ["1"]);

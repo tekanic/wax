@@ -925,6 +925,9 @@ impl MailApp {
     /// not just the cache) and merge its hits into the local results.
     fn search_server(&mut self, query: String, acct: String, folder: Option<&'static str>, cx: &mut Context<Self>) {
         let Some(session) = self.preview_of(&acct) else { return };
+        if search::for_gmail(&query).is_empty() {
+            return; // only an operator waiting for its value
+        }
         let mailbox = folder.unwrap_or(ALL_MAIL).to_string();
         let store = self.store.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
