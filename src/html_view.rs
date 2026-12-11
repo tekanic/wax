@@ -4,8 +4,11 @@
 //! `canvas` element and this view is positioned on top of it every frame.
 //!
 //! Safety defaults for mail:
-//! - a Content-Security-Policy blocks scripts and every remote load
-//!   (images, fonts, CSS), so tracking pixels never fire;
+//! - JavaScript is off, and a Content-Security-Policy placed ahead of the
+//!   mail's own markup blocks every remote load (images, fonts, CSS), so
+//!   tracking pixels never fire;
+//! - the mail's `http-equiv` meta tags are disabled, so it can't refresh
+//!   or redirect itself;
 //! - navigation inside the view is refused; http(s)/mailto links open in
 //!   the default browser or mail handler instead.
 
@@ -51,8 +54,9 @@ impl HtmlView {
                     .with_html(prepare(html, allow_images))
                     .with_bounds(rect(0., 0., 1., 1.))
                     .with_devtools(false)
+                    .with_javascript_disabled()
                     .with_navigation_handler(|url| {
-                        if url.starts_with("about:") || url.starts_with("data:") {
+                        if stays_in_view(&url) {
                             return true;
                         }
                         open_external(&url);
@@ -133,23 +137,90 @@ pub fn has_remote_images(html: &str) -> bool {
         || lower.contains("src=http")
 }
 
-/// Put the CSP and base styles at the top of the document's head.
+/// Put the CSP and base styles first, ahead of anything in the mail.
 fn prepare(html: &str, allow_images: bool) -> String {
     let csp = if allow_images { CSP_IMAGES } else { CSP_STRICT };
-    let inject = format!("<meta charset=\"utf-8\">{csp}{BASE_STYLE}");
+    let body = defuse(html);
+    let trimmed = body.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
+    let (doctype, rest) = match trimmed.get(..9) {
+        Some(start) if start.eq_ignore_ascii_case("<!doctype") => match trimmed.find('>') {
+            Some(end) => trimmed.split_at(end + 1),
+            None => ("<!DOCTYPE html>", trimmed),
+        },
+        _ => ("<!DOCTYPE html>", trimmed),
+    };
+    format!("{doctype}<html><head><meta charset=\"utf-8\">{csp}{BASE_STYLE}{rest}")
+}
+
+fn defuse(html: &str) -> String {
+    const NAME: &str = "http-equiv";
     let lower = html.to_ascii_lowercase();
-    if let Some(head) = lower.find("<head") {
-        if let Some(end) = lower[head..].find('>') {
-            let at = head + end + 1;
-            return format!("{}{}{}", &html[..at], inject, &html[at..]);
-        }
+    let mut out = String::with_capacity(html.len());
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(NAME) {
+        let at = from + at;
+        out.push_str(&html[from..at]);
+        out.push_str("data-wax-equiv");
+        from = at + NAME.len();
     }
-    format!("<!DOCTYPE html><html><head>{inject}</head><body>{html}</body></html>")
+    out.push_str(&html[from..]);
+    out
+}
+
+fn stays_in_view(url: &str) -> bool {
+    url == "about:blank" || url.starts_with("about:blank#")
 }
 
 fn open_external(url: &str) {
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
         std::process::Command::new("open").arg(url).spawn().ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepare, stays_in_view};
+
+    fn csp_at(doc: &str) -> usize {
+        doc.find("Content-Security-Policy").unwrap()
+    }
+
+    #[test]
+    fn csp_comes_before_the_mail() {
+        for mail in [
+            "<!--<head>--><script>x()</script><img src=https://t/p.gif>",
+            "<html><body><header>hi</header><img src=https://t/p.gif></body></html>",
+            "<img src=https://t/p.gif><html><head></head></html>",
+            "plain <b>fragment</b>",
+        ] {
+            let doc = prepare(mail, false);
+            assert!(csp_at(&doc) < doc.find(mail).unwrap(), "{doc}");
+            assert!(doc.starts_with("<!DOCTYPE html><html><head>"));
+        }
+    }
+
+    #[test]
+    fn keeps_the_mails_doctype_first() {
+        let doc = prepare("\u{feff}  <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0\"><html>x</html>", false);
+        assert!(doc.starts_with("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0\"><html><head>"));
+        assert_eq!(doc.matches("DOCTYPE").count(), 1);
+    }
+
+    #[test]
+    fn disables_refresh_and_other_http_equiv() {
+        let doc = prepare("<META HTTP-EQUIV=\"refresh\" content=\"0;url=https://x\"><meta http-equiv=Set-Cookie>", false);
+        assert_eq!(doc.to_ascii_lowercase().matches("http-equiv").count(), 1);
+        assert!(doc.contains("<META data-wax-equiv=\"refresh\""));
+        assert!(doc.contains("<meta data-wax-equiv=Set-Cookie>"));
+    }
+
+    #[test]
+    fn only_the_document_itself_stays_in_view() {
+        assert!(stays_in_view("about:blank"));
+        assert!(stays_in_view("about:blank#section"));
+        assert!(!stays_in_view("data:text/html,<p>hi"));
+        assert!(!stays_in_view("about:srcdoc"));
+        assert!(!stays_in_view("https://example.com"));
     }
 }
