@@ -4155,7 +4155,7 @@ fn main() {
             let restored = session.lock().unwrap().uids_from("INBOX", &email)?;
             let still_labelled = session.lock().unwrap().uids_from(label, &email)?;
             println!("restored: {} in Inbox, {} still labelled", restored.len(), still_labelled.len());
-            if !had_label && session.lock().unwrap().uids_from(label, "@")?.is_empty() {
+            if !had_label && session.lock().unwrap().mailbox_status(label)?.exists == 0 {
                 session.lock().unwrap().delete_mailbox(label)?;
                 println!("removed the {label} label the test created");
             }

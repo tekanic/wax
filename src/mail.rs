@@ -829,11 +829,20 @@ impl Session {
             format!("UID SEARCH FROM {}", imap_quote(email)),
         ])?;
         let text = String::from_utf8_lossy(&bytes);
-        Ok(text
+        let hits: Vec<String> = text
             .lines()
             .filter_map(|l| l.strip_prefix("* SEARCH"))
             .flat_map(|r| r.split_whitespace().map(str::to_string).collect::<Vec<_>>())
-            .collect())
+            .collect();
+        let mut out = Vec::new();
+        for chunk in hits.chunks(MOVE_BATCH) {
+            let bytes = self.raw(&[
+                format!("EXAMINE {}", imap_quote(mailbox)),
+                format!("UID FETCH {} (UID BODY.PEEK[HEADER.FIELDS (FROM)])", chunk.join(",")),
+            ])?;
+            out.extend(sent_by(&parse_header_fetch(mailbox, &bytes), email));
+        }
+        Ok(out)
     }
 
     pub fn delete_mailbox(&mut self, name: &str) -> Result<()> {
@@ -1252,6 +1261,10 @@ fn parse_header_fetch(mailbox: &str, bytes: &[u8]) -> Vec<Envelope> {
     out
 }
 
+fn sent_by(list: &[Envelope], email: &str) -> Vec<String> {
+    list.iter().filter(|e| e.from_email.trim().eq_ignore_ascii_case(email.trim())).map(|e| e.id.clone()).collect()
+}
+
 /// The literal payloads ({n}\r\n...) of a FETCH response, in order.
 fn fetch_literals(bytes: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
@@ -1508,7 +1521,25 @@ mod quote_tests {
 
 #[cfg(test)]
 mod label_tests {
-    use super::{is_dropped, is_interrupted, parse_gm_labels, parse_header_fetch, thread_id, SENT_NOTE};
+    use super::{is_dropped, is_interrupted, parse_gm_labels, parse_header_fetch, sent_by, thread_id, SENT_NOTE};
+
+    #[test]
+    fn sender_match_is_the_exact_address() {
+        let mut reply = String::new();
+        for (uid, from) in [
+            (1, "al@x.com"),
+            (2, "Sal <sal@x.com>"),
+            (3, "al@x.com.au"),
+            (4, "\"al@x.com\" <evil@spam.io>"),
+            (5, "Al <AL@X.com>"),
+        ] {
+            let header = format!("From: {from}\r\n\r\n");
+            reply.push_str(&format!("* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (FROM)] {{{}}}\r\n{header})\r\n", header.len()));
+        }
+        let list = parse_header_fetch("INBOX", reply.as_bytes());
+        assert_eq!(list.len(), 5);
+        assert_eq!(sent_by(&list, "al@x.com"), ["1", "5"]);
+    }
 
     #[test]
     fn connection_slots_are_capped_and_returned() {
