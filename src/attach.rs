@@ -174,7 +174,7 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let (name, bytes) = session.lock().unwrap().attachment(&mailbox, &id, index)?;
+                    let (name, bytes) = session.locked().attachment(&mailbox, &id, index)?;
                     let dir = if open { temp_dir(&format!("{mailbox}-{id}").replace('/', "_")) } else { downloads() };
                     let path = write_received(&dir, &name, &bytes)?;
                     let runnable = path.file_name().and_then(|n| n.to_str()).is_none_or(is_runnable);

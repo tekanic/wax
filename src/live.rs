@@ -96,7 +96,7 @@ impl MailApp {
                     }
                 };
                 let s = session.clone();
-                let checked = cx.background_executor().spawn(async move { s.lock().unwrap().status(mail::INBOX) }).await;
+                let checked = cx.background_executor().spawn(async move { s.locked().status(mail::INBOX) }).await;
                 let (uid_next, unseen, messages) = match checked {
                     Ok(v) => v,
                     Err(err) => {
@@ -118,7 +118,7 @@ impl MailApp {
                 };
                 if let Some((lo, hi)) = plan.fetch {
                     let s = session.clone();
-                    let fetched = cx.background_executor().spawn(async move { s.lock().unwrap().headers_in_range(mail::INBOX, lo, hi) }).await;
+                    let fetched = cx.background_executor().spawn(async move { s.locked().headers_in_range(mail::INBOX, lo, hi) }).await;
                     let a = acct.clone();
                     match fetched {
                         Ok(list) => {
@@ -186,7 +186,7 @@ impl MailApp {
             return;
         }
         if let Some(store) = &self.store {
-            store_upsert(&store.lock().unwrap(), account, &list).ok();
+            store_upsert(&store.locked(), account, &list).ok();
         }
         let kept = self.dispatch_arrivals(account, list, cx);
         self.plugin_arrivals(account, kept, cx);

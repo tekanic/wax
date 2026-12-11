@@ -12,6 +12,7 @@
 //! client: its downloaded JSON is copied to `google-client.json` in the
 //! data folder. (Google treats a desktop client's secret as not secret.)
 
+use crate::Locked;
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
@@ -128,19 +129,19 @@ fn signed_out_set() -> &'static Mutex<HashSet<String>> {
 }
 
 pub fn mark_signed_out(email: &str) {
-    signed_out_set().lock().unwrap().insert(email.to_lowercase());
+    signed_out_set().locked().insert(email.to_lowercase());
 }
 
 pub fn mark_signed_in(email: &str) {
-    signed_out_set().lock().unwrap().remove(&email.to_lowercase());
+    signed_out_set().locked().remove(&email.to_lowercase());
 }
 
 pub fn is_signed_out(email: &str) -> bool {
-    signed_out_set().lock().unwrap().contains(&email.to_lowercase())
+    signed_out_set().locked().contains(&email.to_lowercase())
 }
 
 pub fn signed_out() -> Vec<String> {
-    let mut v: Vec<String> = signed_out_set().lock().unwrap().iter().cloned().collect();
+    let mut v: Vec<String> = signed_out_set().locked().iter().cloned().collect();
     v.sort();
     v
 }
@@ -154,11 +155,11 @@ fn cache() -> &'static Mutex<HashMap<String, (String, Instant)>> {
 
 fn refreshing(email: &str) -> std::sync::Arc<Mutex<()>> {
     static R: OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = OnceLock::new();
-    R.get_or_init(Default::default).lock().unwrap().entry(email.to_string()).or_default().clone()
+    R.get_or_init(Default::default).locked().entry(email.to_string()).or_default().clone()
 }
 
 fn cached(email: &str) -> Option<String> {
-    cache().lock().unwrap().get(email).filter(|(_, until)| Instant::now() < *until).map(|(t, _)| t.clone())
+    cache().locked().get(email).filter(|(_, until)| Instant::now() < *until).map(|(t, _)| t.clone())
 }
 
 fn post_form(url: &str, form: &[(&str, &str)]) -> Result<serde_json::Value> {
@@ -196,7 +197,7 @@ fn remember(email: &str, v: &serde_json::Value) -> Option<String> {
     let secs = v.get("expires_in").and_then(|e| e.as_u64()).unwrap_or(3600);
     // Renew a minute early so a login never races the expiry.
     let until = Instant::now() + Duration::from_secs(secs.saturating_sub(60));
-    cache().lock().unwrap().insert(email.to_lowercase(), (token.clone(), until));
+    cache().locked().insert(email.to_lowercase(), (token.clone(), until));
     Some(token)
 }
 
@@ -227,7 +228,7 @@ pub fn access_token(email: &str) -> Result<String> {
         }
         Some(t) if t.code == "invalid_grant" => {
             keychain_delete(&key);
-            cache().lock().unwrap().remove(&key);
+            cache().locked().remove(&key);
             mark_signed_out(&key);
             anyhow!("Google signed {email} out (password change, revoked access, or the app is still in Testing). Sign in again in Settings → Accounts.")
         }
@@ -243,7 +244,7 @@ pub fn sign_out(email: &str) {
         ureq::post(REVOKE_URL).timeout(Duration::from_secs(10)).send_form(&[("token", &refresh)]).ok();
     }
     keychain_delete(&key);
-    cache().lock().unwrap().remove(&key);
+    cache().locked().remove(&key);
 }
 
 // ----- Signing in ------------------------------------------------------------------

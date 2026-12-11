@@ -311,7 +311,7 @@ impl MailApp {
                     for ((account, mailbox), rows) in &by_box {
                         let ids: Vec<String> = rows.iter().map(|&i| changed[i].id.clone()).collect();
                         let done = match sessions.get(account) {
-                            Some(s) => s.lock().unwrap().store_op(mailbox, &ids, op).map_err(|e| format!("Gmail refused the change: {e:#}")),
+                            Some(s) => s.locked().store_op(mailbox, &ids, op).map_err(|e| format!("Gmail refused the change: {e:#}")),
                             None => Err(format!("{account} isn't connected")),
                         };
                         if let Err(e) = done {
@@ -321,7 +321,7 @@ impl MailApp {
                     }
                     let mut cache_problem = None;
                     if let Some(store) = store {
-                        let store = store.lock().unwrap();
+                        let store = store.locked();
                         for (i, (e, a)) in changed.iter().zip(&accounts).enumerate() {
                             if !failed.contains(&i) {
                                 if let Err(err) = store.set_flags(a, e) {
@@ -379,7 +379,7 @@ impl MailApp {
         let count = self
             .store
             .as_ref()
-            .and_then(|s| s.lock().unwrap().uids_from(&*acct, ALL_MAIL, &email).ok())
+            .and_then(|s| s.locked().uids_from(&*acct, ALL_MAIL, &email).ok())
             .map(|v| v.len() as u64)
             .unwrap_or(0);
         // Their mail leaves this view right away where the decision moves it.

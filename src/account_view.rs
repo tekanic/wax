@@ -534,7 +534,7 @@ impl MailApp {
         self.selected = 0;
         let mut all = Vec::new();
         if let Some(store) = &self.store {
-            let store = store.lock().unwrap();
+            let store = store.locked();
             for a in &self.accounts {
                 all.extend(store.envelopes(&a.email, mailbox, PAGE_SIZE).unwrap_or_default());
             }
@@ -561,8 +561,8 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let fresh = session.lock().unwrap().envelopes(mailbox, PAGE_SIZE)?;
-                    let mut store = store.lock().unwrap();
+                    let fresh = session.locked().envelopes(mailbox, PAGE_SIZE)?;
+                    let mut store = store.locked();
                     store.save_envelopes(&a, mailbox, &fresh)?;
                     store.envelopes(&a, mailbox, PAGE_SIZE)
                 })

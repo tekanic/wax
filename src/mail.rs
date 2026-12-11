@@ -4,6 +4,7 @@
 //! Logging in is per account (see accounts.rs): Sign in with Google, or
 //! the older app password kept in the Keychain (service "gpui-mail").
 
+use crate::Locked;
 use crate::model::Envelope;
 use anyhow::{anyhow, bail, Result};
 use io_email::client::EmailClientStd;
@@ -100,7 +101,7 @@ fn open_counts() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
 
 /// Connections open to `account` right now.
 pub fn open_connections(account: &str) -> usize {
-    open_counts().lock().unwrap().get(&account.to_lowercase()).copied().unwrap_or(0)
+    open_counts().locked().get(&account.to_lowercase()).copied().unwrap_or(0)
 }
 
 /// Holds one of an account's connection slots; gives it back when dropped.
@@ -109,7 +110,7 @@ struct Slot(String);
 impl Slot {
     fn take(account: &str) -> Result<Slot> {
         let key = account.to_lowercase();
-        let mut c = open_counts().lock().unwrap();
+        let mut c = open_counts().locked();
         let n = c.entry(key.clone()).or_insert(0);
         if *n >= MAX_CONNECTIONS {
             return Err(anyhow!("Wax already has {MAX_CONNECTIONS} connections open to {account}; trying again shortly"));
@@ -121,7 +122,7 @@ impl Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Some(n) = open_counts().lock().unwrap().get_mut(&self.0) {
+        if let Some(n) = open_counts().locked().get_mut(&self.0) {
             *n = n.saturating_sub(1);
         }
     }

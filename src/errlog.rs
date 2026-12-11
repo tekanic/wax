@@ -6,6 +6,7 @@
 //! once (a watcher that can't connect would otherwise log every 30 s), and
 //! the file keeps its newest lines only.
 
+use crate::Locked;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -58,7 +59,7 @@ pub fn record(account: &str, text: &str) -> bool {
     }
     let key = format!("{account}\u{1f}{text}");
     {
-        let mut r = recent().lock().unwrap();
+        let mut r = recent().locked();
         r.retain(|(_, t)| t.elapsed() < REPEAT_QUIET);
         if r.iter().any(|(k, _)| *k == key) {
             return false;
@@ -89,7 +90,7 @@ pub fn load() -> Vec<Entry> {
 
 pub fn clear() {
     std::fs::write(path(), "").ok();
-    recent().lock().unwrap().clear();
+    recent().locked().clear();
 }
 
 /// "Nov 24, 8:51 AM" in local time.

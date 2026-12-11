@@ -73,7 +73,7 @@ impl MailApp {
         }
         let Some(store) = self.store.clone() else { return };
         let now = chrono::Utc::now().timestamp();
-        let due = store.lock().unwrap().reminders_due(now).unwrap_or_default();
+        let due = store.locked().reminders_due(now).unwrap_or_default();
         if due.is_empty() {
             return;
         }
@@ -101,7 +101,7 @@ impl MailApp {
                         for r in list {
                             let result = wake(&mut session, &r, &own[&account]).map_err(|e| format!("{e:#}"));
                             if result.is_ok() {
-                                st.lock().unwrap().delete_reminder(r.id).ok();
+                                st.locked().delete_reminder(r.id).ok();
                             }
                             out.push((r, result));
                         }
@@ -161,7 +161,7 @@ impl MailApp {
         }
         let now = chrono::Utc::now().timestamp();
         let subject = targets.first().map(|e| e.subject.to_string()).unwrap_or_default();
-        store.lock().unwrap().drop_reminders_for(account, SNOOZE, &mids).ok();
+        store.locked().drop_reminders_for(account, SNOOZE, &mids).ok();
         let r = Reminder {
             id: 0,
             account: account.to_string(),
@@ -172,7 +172,7 @@ impl MailApp {
             created: now,
             due,
         };
-        let id = match store.lock().unwrap().add_reminder(&r) {
+        let id = match store.locked().add_reminder(&r) {
             Ok(id) => id,
             Err(e) => return self.say_error(format!("Could not snooze: {e:#}"), cx),
         };
@@ -197,7 +197,7 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut s = session.lock().unwrap();
+                    let mut s = session.locked();
                     s.ensure_mailbox(SNOOZED)?;
                     let mut by_box: std::collections::BTreeMap<String, Vec<String>> = Default::default();
                     for e in &targets {
@@ -226,7 +226,7 @@ impl MailApp {
             this.update(cx, |this, cx| match result {
                 Ok(()) => this.refresh_folders(cx),
                 Err(e) => {
-                    st.lock().unwrap().delete_reminder(id).ok();
+                    st.locked().delete_reminder(id).ok();
                     this.restore_items(hidden, cx);
                     this.say_error(format!("Could not snooze: {e:#}"), cx);
                 }
@@ -254,7 +254,7 @@ impl MailApp {
             created: message.ts,
             due,
         };
-        let store = store.lock().unwrap();
+        let store = store.locked();
         store.drop_reminders_for(account, FOLLOW_UP, &[mid]).ok();
         match store.add_reminder(&r) {
             Ok(_) => {

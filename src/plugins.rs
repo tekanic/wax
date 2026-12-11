@@ -201,7 +201,7 @@ pub fn apply_actions(session: &SharedSession, mailbox: &str, id: &str, actions: 
                 continue;
             }
         }
-        let mut s = session.lock().unwrap();
+        let mut s = session.locked();
         match a {
             A::AddLabel(l) => {
                 s.ensure_mailbox(l)?;
@@ -297,7 +297,7 @@ impl MailApp {
                 .spawn(async move {
                     let mut problems = Vec::new();
                     let mut work = Vec::new();
-                    let mut h = host.lock().unwrap();
+                    let mut h = host.locked();
                     h.arrival = arrival;
                     let checkers = h.running_checkers();
                     let mut warned = Vec::new();
@@ -320,7 +320,7 @@ impl MailApp {
                     h.arrival = Default::default();
                     drop(h);
                     if let Some(store) = &st {
-                        let store_now = store.lock().unwrap();
+                        let store_now = store.locked();
                         for (plugin, key, text) in &warned {
                             store_now.add_warning(&a, key, plugin, text).ok();
                         }
@@ -331,7 +331,7 @@ impl MailApp {
                         drop(store_now);
                         for (mailbox, id, actions) in &work {
                             if leaves_inbox(actions) {
-                                store.lock().unwrap().remove_envelope(&a, mailbox, id).ok();
+                                store.locked().remove_envelope(&a, mailbox, id).ok();
                             }
                         }
                     }

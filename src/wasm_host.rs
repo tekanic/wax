@@ -10,6 +10,7 @@
 //! plugin starts switched off: grants.toml lists what it asks for, and
 //! Settings → Plugins turns it on.
 
+use crate::Locked;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -153,11 +154,11 @@ impl wax::plugin::host::Host for State {
             return Err("only messages being handled now (and, in a sweep, from the last 90 days) can be read".into());
         }
         let key = (account.clone(), mailbox.clone(), id.clone());
-        if let Some(hit) = self.arrival.contents.lock().unwrap().get(&key) {
+        if let Some(hit) = self.arrival.contents.locked().get(&key) {
             return hit.clone();
         }
         let session = {
-            let mut sessions = self.arrival.sessions.lock().unwrap();
+            let mut sessions = self.arrival.sessions.locked();
             match sessions.get(&account) {
                 Some(s) => Ok(s.clone()),
                 None => crate::mail::Session::connect(&account).map(|s| {
@@ -167,13 +168,13 @@ impl wax::plugin::host::Host for State {
                 }),
             }
         };
-        let result = session.map_err(|e| format!("{e:#}")).and_then(|s| s.lock().unwrap().content(&mailbox, &id).map_err(|e| format!("{e:#}"))).map(|c| MessageContent {
+        let result = session.map_err(|e| format!("{e:#}")).and_then(|s| s.locked().content(&mailbox, &id).map_err(|e| format!("{e:#}"))).map(|c| MessageContent {
             text: c.text.chars().take(200_000).collect(),
             links: c.links.into_iter().map(|(text, url)| Link { text, url }).collect(),
             headers: c.headers,
             attachments: c.attachments,
         });
-        self.arrival.contents.lock().unwrap().insert(key, result.clone());
+        self.arrival.contents.locked().insert(key, result.clone());
         result
     }
     fn http_get(&mut self, _url: String) -> Result<String, String> {
@@ -190,7 +191,7 @@ impl wax::plugin::host::Host for State {
             return Err("only the account being handled now can be read".into());
         }
         let store = self.store.as_ref().ok_or("the mail cache isn't open yet")?;
-        let stats = store.lock().unwrap().sender_stats(&account, crate::ALL_MAIL, &account, limit.min(5000)).map_err(|e| format!("{e:#}"))?;
+        let stats = store.locked().sender_stats(&account, crate::ALL_MAIL, &account, limit.min(5000)).map_err(|e| format!("{e:#}"))?;
         let rules = crate::rules::load(&account).map(|(r, _)| r).unwrap_or_default();
         Ok(stats
             .into_iter()
@@ -226,7 +227,7 @@ impl wax::plugin::host::Host for State {
             batch.push((message.mailbox.clone(), message.id.clone()));
         }
         let mids = if self.arrival.batch.is_empty() { message.message_id.into_iter().collect() } else { self.arrival.batch_mids.clone() };
-        store.lock().unwrap().sender_known(&account, &email, &batch, &mids)
+        store.locked().sender_known(&account, &email, &batch, &mids)
     }
     fn utc_offset(&mut self) -> i32 {
         chrono::Local::now().offset().local_minus_utc()

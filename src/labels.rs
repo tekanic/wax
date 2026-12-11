@@ -98,7 +98,7 @@ impl MailApp {
             let names: Vec<String> = self.mailboxes.iter().map(|m| m.name.to_string()).collect();
             return user_labels(&names);
         }
-        let names = self.store.as_ref().and_then(|s| s.lock().unwrap().mailboxes(account).ok()).unwrap_or_default();
+        let names = self.store.as_ref().and_then(|s| s.locked().mailboxes(account).ok()).unwrap_or_default();
         user_labels(&names)
     }
 
@@ -152,7 +152,7 @@ impl MailApp {
                     }
                     let mut all = HashMap::new();
                     for (mailbox, ids) in by_box {
-                        all.extend(session.lock().unwrap().labels_of(&mailbox, &ids)?);
+                        all.extend(session.locked().labels_of(&mailbox, &ids)?);
                     }
                     anyhow::Ok(all)
                 })
@@ -220,7 +220,7 @@ impl MailApp {
                 .background_executor()
                 .spawn(async move {
                     let session = connect()?;
-                    let mut s = session.lock().unwrap();
+                    let mut s = session.locked();
                     if create {
                         s.create_label(&l)?;
                     }
@@ -367,9 +367,9 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let names = connect()?.lock().unwrap().mailboxes()?;
+                    let names = connect()?.locked().mailboxes()?;
                     if let Some(store) = store {
-                        store.lock().unwrap().save_mailboxes(&a, &names)?;
+                        store.locked().save_mailboxes(&a, &names)?;
                     }
                     anyhow::Ok(names)
                 })
@@ -404,7 +404,7 @@ impl MailApp {
                 .background_executor()
                 .spawn(async move {
                     let session = connect()?;
-                    let mut s = session.lock().unwrap();
+                    let mut s = session.locked();
                     match &op2 {
                         LabelOp::Create(n) => s.create_label(n),
                         LabelOp::Rename(a, b) => s.rename_label(a, b),

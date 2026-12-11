@@ -45,7 +45,7 @@ pub fn record(
             let actions = keep_safe(reason, actions);
             for a in &actions {
                 if let Action::Warn(text) = a {
-                    store.lock().unwrap().add_warning(account, &key, &plugin, text).ok();
+                    store.locked().add_warning(account, &key, &plugin, text).ok();
                     out.warned.push((key.clone(), text.clone()));
                 }
             }
@@ -62,7 +62,7 @@ pub fn record(
             }
         }
     }
-    let store = store.lock().unwrap();
+    let store = store.locked();
     for (id, version) in checkers {
         store.mark_checked(account, &keys, id, version).ok();
     }
@@ -77,7 +77,7 @@ impl MailApp {
     pub fn load_warnings(&mut self, e: &Envelope) {
         let Some(store) = &self.store else { return };
         let (account, key) = (self.account_of(e).to_string(), message_key(e));
-        let found = store.lock().unwrap().warnings(&account, &key);
+        let found = store.locked().warnings(&account, &key);
         if found.is_empty() {
             self.warnings.remove(&(account, key));
         } else {
@@ -103,9 +103,9 @@ impl MailApp {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut h = host.lock().unwrap();
+                    let mut h = host.locked();
                     let before = h.running_checkers();
-                    if before.is_empty() || store.lock().unwrap().checked_by_all(&a, &k, &before) {
+                    if before.is_empty() || store.locked().checked_by_all(&a, &k, &before) {
                         return None;
                     }
                     h.arrival = wasm_host::Arrival {
@@ -148,7 +148,7 @@ impl MailApp {
         if spam.is_empty() {
             return Outcome { warned: Vec::new(), labelled: 0, problems: Vec::new() };
         }
-        let mut h = host.lock().unwrap();
+        let mut h = host.locked();
         h.arrival = wasm_host::Arrival {
             account: account.to_string(),
             mine,
@@ -179,7 +179,7 @@ impl MailApp {
         let Some((name, version, dir)) = self.plugin_rows().into_iter().find(|p| p.id == plugin && p.running && p.scans).map(|p| (p.name, p.version, p.dir)) else {
             return;
         };
-        let todo = store.lock().unwrap().unchecked(plugin, &version).unwrap_or_default();
+        let todo = store.locked().unchecked(plugin, &version).unwrap_or_default();
         let accounts: Vec<String> = self.accounts.iter().map(|a| a.email.clone()).collect();
         let todo: Vec<Envelope> = todo.into_iter().filter(|e| accounts.iter().any(|a| a == e.account.as_ref())).collect();
         let total = todo.len();
@@ -206,7 +206,7 @@ impl MailApp {
                     let out = cx
                         .background_executor()
                         .spawn(async move {
-                            let mut h = h.lock().unwrap();
+                            let mut h = h.locked();
                             let version = h.plugins.iter().find(|x| x.id == p).map(|x| x.version()).unwrap_or_default();
                             h.arrival = wasm_host::Arrival {
                                 account: acct.clone(),
@@ -225,7 +225,7 @@ impl MailApp {
                             let alive = h.plugins.iter().any(|x| x.id == p && x.running());
                             h.arrival = Default::default();
                             drop(h);
-                            let session = sessions.lock().unwrap().get(&acct).cloned();
+                            let session = sessions.locked().get(&acct).cloned();
                             let checkers = if alive { vec![(p.clone(), version)] } else { Vec::new() };
                             let mut out = record(&st, session.as_ref(), &acct, results, &checkers, CheckReason::Existing);
                             out.problems.extend(probs);

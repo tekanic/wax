@@ -101,7 +101,7 @@ impl MailApp {
                 by_account.entry(self.account_of(e).to_string()).or_default().push(t.clone());
             }
         }
-        let store = store.lock().unwrap();
+        let store = store.locked();
         self.thread_counts.clear();
         for (account, mut threads) in by_account {
             threads.sort();
@@ -133,7 +133,7 @@ impl MailApp {
                 return;
             }
         }
-        let cached = self.store.as_ref().and_then(|s| s.lock().unwrap().thread(&account, &thread).ok()).unwrap_or_default();
+        let cached = self.store.as_ref().and_then(|s| s.locked().thread(&account, &thread).ok()).unwrap_or_default();
         self.conversation = Some(Conversation { account: account.clone(), thread: thread.clone(), list_key: row.key(), items: cached, open: None });
         let (Some(session), Some(store)) = (self.preview_of(&account), self.store.clone()) else { return };
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -149,8 +149,8 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let fresh = session.lock().unwrap().thread(&t, THREAD_LIMIT)?;
-                    let mut store = store.lock().unwrap();
+                    let fresh = session.locked().thread(&t, THREAD_LIMIT)?;
+                    let mut store = store.locked();
                     store.upsert_envelopes(&a, &fresh)?;
                     store.thread(&a, &t)
                 })
@@ -188,7 +188,7 @@ impl MailApp {
                 let (mailbox, id) = (e.mailbox.clone(), e.id.clone());
                 cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                     let (mb, fid) = (mailbox.clone(), id.clone());
-                    let result = cx.background_executor().spawn(async move { session.lock().unwrap().body(&mb, &fid) }).await;
+                    let result = cx.background_executor().spawn(async move { session.locked().body(&mb, &fid) }).await;
                     this.update(cx, |this, cx| match result {
                         Ok((text, html, files)) => this.apply_body(&account, &mailbox, &id, text, html, files, cx),
                         Err(err) => this.show_body_error(&account, &mailbox, &id, format!("Could not load message: {err:#}"), cx),
