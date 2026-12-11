@@ -432,7 +432,10 @@ pub fn check(m: &Mail, contacts: &[Contact], settings: &Settings) -> Verdict {
         }
     }
     if let Some(at) = m.name.find('@') {
-        let start = m.name[..at].rfind(|c: char| c.is_whitespace() || c == '<' || c == '(' || c == '"').map_or(0, |i| i + 1);
+        let start = m.name[..at]
+            .char_indices()
+            .rfind(|&(_, c)| c.is_whitespace() || c == '<' || c == '(' || c == '"')
+            .map_or(0, |(i, c)| i + c.len_utf8());
         let shown = domain(m.name[start..].split(|c: char| c.is_whitespace() || c == '>' || c == ')' || c == '"').next().unwrap_or(""));
         if !shown.is_empty() && base(&shown) != site {
             add(3, format!("its name shows an address at {shown}, but it came from {dom}"));
@@ -554,6 +557,8 @@ mod tests {
         assert!(!flagged(&run("Dana Smith", "dan.s@freemail.xyz", "Photo log")));
         assert!(flagged(&run("Lab", "results@ernco.com", "Results")));
         assert!(flagged(&run("service@paypal.com", "x@random.ru", "hi")));
+        assert!(flagged(&run("Support\u{a0}service@paypal.com", "x@random.ru", "hi")));
+        assert!(flagged(&run("Support\u{3000}service@paypal.com", "x@random.ru", "hi")));
         assert!(flagged(&run("Support", "help@xn--pypal-4ve.com", "hi")));
         assert!(flagged(&run("Acme Bank", "alerts@acme-bank-alerts.com", "hi")));
         let blocked = run("pat", "alert-357-934232@qdibo.khw", "We've blocked your account! 🚫Your photos and videos will bedeleted on 23-11-2026 ⚠️ Renewyour subscription for free now!");
