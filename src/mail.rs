@@ -615,8 +615,54 @@ impl Session {
     }
 
     /// Store a draft in Gmail's Drafts folder; returns its UID there.
+    /// APPEND a draft to Drafts and return its UID.
+    ///
+    /// If the connection drops mid-APPEND, Gmail may have stored it anyway,
+    /// and sending it again would leave two copies. So before retrying,
+    /// look in Drafts for a message with this Message-ID that arrived since
+    /// the APPEND began (UID at or past the UIDNEXT seen before it).
     pub fn save_draft(&mut self, raw: Vec<u8>) -> Result<String> {
-        self.retry(|s| s.save_draft_once(raw.clone()))
+        self.back_in_step()?;
+        let message_id = mail_parser::MessageParser::default().parse(&raw).and_then(|m| m.message_id().map(str::to_string));
+        let before = message_id.as_ref().and_then(|_| self.mailbox_status(DRAFTS).ok()).map(|st| st.uid_next);
+        match self.save_draft_once(raw.clone()) {
+            Err(e) if is_dropped(&e) || is_interrupted(&e) => {
+                let (Some(id), Some(lo)) = (message_id, before) else {
+                    // Can't tell whether it landed: retry only if it surely didn't.
+                    if !is_dropped(&e) {
+                        return Err(e);
+                    }
+                    self.reconnect()?;
+                    return self.save_draft_once(raw);
+                };
+                self.reconnect()?;
+                if let Some(uid) = self.landed_since(DRAFTS, &id, lo)? {
+                    return Ok(uid);
+                }
+                self.save_draft_once(raw)
+            }
+            other => other,
+        }
+    }
+
+    /// The newest UID at or past `lo` in `mailbox` whose Message-ID is `id`.
+    fn landed_since(&mut self, mailbox: &str, id: &str, lo: u64) -> Result<Option<String>> {
+        let id = id.trim().trim_start_matches('<').trim_end_matches('>');
+        if !findable_message_id(id) {
+            return Ok(None);
+        }
+        let found = self.raw(&[
+            format!("EXAMINE {}", self.mbox(mailbox)),
+            format!("UID SEARCH UID {lo}:* HEADER Message-ID {}", imap_quote(id)),
+        ])?;
+        Ok(String::from_utf8_lossy(&found)
+            .lines()
+            .filter_map(|l| l.strip_prefix("* SEARCH"))
+            .flat_map(|rest| rest.split_whitespace().filter_map(|n| n.parse::<u64>().ok()).collect::<Vec<_>>())
+            // "lo:*" also matches the highest UID when none is at or past lo.
+            .filter(|u| *u >= lo)
+            .max()
+            .map(|u| u.to_string()))
     }
 
     fn save_draft_once(&mut self, raw: Vec<u8>) -> Result<String> {
