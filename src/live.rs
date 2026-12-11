@@ -119,9 +119,24 @@ impl MailApp {
                 if let Some((lo, hi)) = plan.fetch {
                     let s = session.clone();
                     let fetched = cx.background_executor().spawn(async move { s.lock().unwrap().headers_in_range(mail::INBOX, lo, hi) }).await;
-                    if let Ok(list) = fetched {
-                        let a = acct.clone();
-                        this.update(cx, |this, cx| this.arrived(&a, list, cx)).ok();
+                    let a = acct.clone();
+                    match fetched {
+                        Ok(list) => {
+                            this.update(cx, |this, cx| this.arrived(&a, list, cx)).ok();
+                        }
+                        Err(err) => {
+                            let text = format!("Fetching new mail: {err:#}");
+                            this.update(cx, |this, cx| {
+                                if let Some(w) = this.watch.get_mut(&*a) {
+                                    w.uid_next = Some(lo);
+                                }
+                                if errlog::record(&a, &text) {
+                                    this.problems_unseen += 1;
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                        }
                     }
                 }
                 if plan.refresh {
