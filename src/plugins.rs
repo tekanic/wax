@@ -257,7 +257,7 @@ impl MailApp {
     pub fn plugin_arrivals(&mut self, account: &str, kept: Vec<Envelope>, cx: &mut Context<Self>) {
         let inbox: Vec<Envelope> = kept.iter().filter(|e| e.mailbox.eq_ignore_ascii_case(mail::INBOX)).cloned().collect();
         let loading = self.wasm.is_none();
-        let none_running = self.wasm.as_ref().is_some_and(|h| !h.lock().unwrap().plugins.iter().any(|p| p.running()));
+        let none_running = self.wasm.is_some() && !self.plugin_rows().iter().any(|p| p.running);
         if inbox.is_empty() || none_running {
             return self.show_arrivals(account, kept, cx);
         }

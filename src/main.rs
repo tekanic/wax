@@ -406,6 +406,9 @@ struct MailApp {
     config_seen: config_watch::Seen,
     /// WebAssembly plugins (None until they've loaded).
     wasm: Option<Arc<Mutex<wasm_host::Host>>>,
+    /// The plugins as last seen, for the UI thread: background runs hold
+    /// `wasm`'s lock across IMAP fetches, so the UI never waits on it.
+    plugin_rows: std::cell::RefCell<Vec<wasm_host::PluginRow>>,
     warnings: std::collections::HashMap<(String, String), Vec<String>>,
     opened_checks: std::collections::HashSet<(String, String)>,
     scan: Option<plugin_checks::Scan>,
@@ -548,6 +551,7 @@ impl MailApp {
             label_counts: Default::default(),
             config_seen: Default::default(),
             wasm: None,
+            plugin_rows: Default::default(),
             settings: settings::Settings::default(),
             signatures: Vec::new(),
             identities: Vec::new(),

@@ -254,7 +254,37 @@ pub struct Plugin {
     overruns: u32,
 }
 
+/// What the UI shows of a plugin, copied out of the host.
+#[derive(Clone, Debug)]
+pub struct PluginRow {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    pub broken: Option<String>,
+    pub requested: Vec<Permission>,
+    pub dir: PathBuf,
+    pub running: bool,
+    /// Its code loaded, so switching it on starts it.
+    pub loaded: bool,
+    pub scans: bool,
+}
+
 impl Plugin {
+    pub fn row(&self) -> PluginRow {
+        PluginRow {
+            id: self.id.clone(),
+            name: self.name(),
+            version: self.version(),
+            enabled: self.enabled,
+            broken: self.broken.clone(),
+            requested: self.requested(),
+            dir: self.dir.clone(),
+            running: self.running(),
+            loaded: self.component.is_some(),
+            scans: self.scans(),
+        }
+    }
     pub fn name(&self) -> String {
         self.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| self.id.clone())
     }

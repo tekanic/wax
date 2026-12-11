@@ -176,7 +176,7 @@ impl MailApp {
             return;
         }
         let (Some(host), Some(store)) = (self.wasm.clone(), self.store.clone()) else { return };
-        let Some((name, version, dir)) = host.lock().unwrap().plugins.iter().find(|p| p.id == plugin && p.running() && p.scans()).map(|p| (p.name(), p.version(), p.dir.clone())) else {
+        let Some((name, version, dir)) = self.plugin_rows().into_iter().find(|p| p.id == plugin && p.running && p.scans).map(|p| (p.name, p.version, p.dir)) else {
             return;
         };
         let todo = store.lock().unwrap().unchecked(plugin, &version).unwrap_or_default();
@@ -288,15 +288,15 @@ impl MailApp {
         if crate::demo::on() {
             return;
         }
-        let Some(host) = self.wasm.clone() else { return };
-        let due: Vec<String> = host
-            .lock()
-            .unwrap()
-            .plugins
-            .iter()
-            .filter(|p| p.running() && p.scans())
-            .filter(|p| std::fs::read_to_string(p.dir.join("scanned")).map(|v| v.trim() != p.version()).unwrap_or(true))
-            .map(|p| p.id.clone())
+        if self.wasm.is_none() {
+            return;
+        }
+        let due: Vec<String> = self
+            .plugin_rows()
+            .into_iter()
+            .filter(|p| p.running && p.scans)
+            .filter(|p| std::fs::read_to_string(p.dir.join("scanned")).map(|v| v.trim() != p.version).unwrap_or(true))
+            .map(|p| p.id)
             .collect();
         if let Some(first) = due.first() {
             self.start_scan(first, cx);

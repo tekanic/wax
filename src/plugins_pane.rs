@@ -25,6 +25,7 @@ impl MailApp {
                         for p in h.plugins.iter().filter(|p| p.broken.is_some()) {
                             crate::errlog::record("", &format!("Plugin {}: {}", p.name(), p.broken.clone().unwrap_or_default()));
                         }
+                        *this.plugin_rows.borrow_mut() = h.plugins.iter().map(|p| p.row()).collect();
                         this.wasm = Some(Arc::new(Mutex::new(h)));
                         this.refresh_commands(cx);
                         this.scan_if_needed(cx);
@@ -41,30 +42,62 @@ impl MailApp {
         .detach();
     }
 
+    /// The plugins as the UI shows them. Read from the host when no
+    /// plugin is running, else the last copy: a run can hold the host for
+    /// as long as its IMAP fetches take.
+    pub fn plugin_rows(&self) -> Vec<wasm_host::PluginRow> {
+        if let Some(host) = &self.wasm {
+            let guard = match host.try_lock() {
+                Ok(g) => Some(g),
+                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(h) = guard {
+                *self.plugin_rows.borrow_mut() = h.plugins.iter().map(|p| p.row()).collect();
+            }
+        }
+        self.plugin_rows.borrow().clone()
+    }
+
     fn set_plugin_enabled(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         let Some(host) = self.wasm.clone() else { return };
-        let mut host = host.lock().unwrap();
-        let Some(p) = host.plugins.iter_mut().find(|p| p.id == id) else { return };
-        let requested = p.requested();
+        let Some(row) = self.plugin_rows().into_iter().find(|p| p.id == id) else { return };
         // Switching on grants what it asked for; off grants nothing.
-        let grants = if on { requested.clone() } else { Vec::new() };
-        match write_grants(&p.dir, on, &grants, &requested) {
-            Ok(()) => {
-                p.enabled = on;
-                p.grants = grants;
-                self.status = format!("{} is {}", p.name(), if on { "on" } else { "off" }).into();
-                self.status_is_error = false;
-            }
-            Err(e) => {
-                self.status = format!("Could not save {}: {e:#}", p.dir.join("grants.toml").display()).into();
-                self.status_is_error = true;
-            }
+        let grants = if on { row.requested.clone() } else { Vec::new() };
+        if let Err(e) = write_grants(&row.dir, on, &grants, &row.requested) {
+            self.status = format!("Could not save {}: {e:#}", row.dir.join("grants.toml").display()).into();
+            self.status_is_error = true;
+            return cx.notify();
         }
-        drop(host);
-        if on {
-            self.scan_if_needed(cx);
+        self.status = format!("{} is {}", row.name, if on { "on" } else { "off" }).into();
+        self.status_is_error = false;
+        if let Some(r) = self.plugin_rows.borrow_mut().iter_mut().find(|p| p.id == id) {
+            r.enabled = on;
+            r.running = on && r.broken.is_none() && r.loaded;
         }
         cx.notify();
+        // The host may be busy with a run; apply the change once it's free.
+        let id = id.to_string();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor()
+                .spawn(async move {
+                    let mut h = host.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(p) = h.plugins.iter_mut().find(|p| p.id == id) {
+                        p.enabled = on;
+                        p.grants = grants;
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.plugin_rows();
+                if on {
+                    this.scan_if_needed(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn render_plugins_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -82,20 +115,10 @@ impl MailApp {
             show,
         ));
         let plugins: Vec<(String, String, String, bool, Option<String>, Vec<&'static str>, PathBuf, bool)> = self
-            .wasm
-            .as_ref()
-            .map(|h| {
-                h.lock()
-                    .unwrap()
-                    .plugins
-                    .iter()
-                    .map(|p| {
-                        let version = p.manifest.as_ref().map(|m| m.version.clone()).unwrap_or_default();
-                        (p.id.clone(), p.name(), version, p.enabled, p.broken.clone(), p.requested().into_iter().map(permission_about).collect(), p.dir.clone(), p.running() && p.scans())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            .plugin_rows()
+            .into_iter()
+            .map(|p| (p.id, p.name, p.version, p.enabled, p.broken, p.requested.into_iter().map(permission_about).collect(), p.dir, p.running && p.scans))
+            .collect();
         if plugins.is_empty() {
             list = list.child(div().pt_4().text_sm().text_color(pal().muted).child(if self.wasm.is_none() {
                 "Loading plugins…"
