@@ -311,7 +311,7 @@ pub fn render_bodies(d: &Draft, sig: Option<&crate::signature::Signature>, previ
         text.push_str("\n\n");
         text.push_str(quoted.trim_end());
         html.push_str("<br>");
-        html.push_str(&crate::md::to_email_html(quoted, d.mono));
+        html.push_str(&crate::md::to_quote_html(quoted, d.mono));
     }
     text.push('\n');
     (text, html)

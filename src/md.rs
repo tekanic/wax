@@ -22,6 +22,33 @@ pub fn to_email_html(source: &str, mono: bool) -> String {
     )
 }
 
+/// The quoted original, as HTML. It's someone else's text, so Markdown
+/// image syntax in it (`![](https://tracker/x.png)`) must not turn into a
+/// remote image in your reply: images become their alt text.
+pub fn to_quote_html(source: &str, mono: bool) -> String {
+    images_as_text(&to_email_html(source, mono))
+}
+
+/// Replace each `<img ... alt="..." ...>` that markdown-rs wrote with its
+/// alt text. Raw HTML in the source is escaped, so every `<img` here is
+/// one of markdown-rs's own.
+fn images_as_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = rest.find("<img ") {
+        out.push_str(&rest[..i]);
+        let tag_end = rest[i..].find('>').map_or(rest.len(), |e| i + e + 1);
+        let tag = &rest[i..tag_end];
+        if let Some(a) = tag.find(" alt=\"") {
+            let alt = &tag[a + 6..];
+            out.push_str(&alt[..alt.find('"').unwrap_or(alt.len())]);
+        }
+        rest = &rest[tag_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Email isn't a web page: one Enter is a new line, not a space.
 fn keep_line_breaks(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + 64);
@@ -143,6 +170,16 @@ pub fn toggle_line_prefix(text: &str, sel: std::ops::Range<usize>, prefix: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_images_stay_text() {
+        let html = to_quote_html("See ![our logo](https://t.example/p.gif \"x\")\n> ![](http://x/y.png) and **this**", false);
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("t.example") && !html.contains("x/y.png"), "{html}");
+        assert!(html.contains("See our logo"), "{html}");
+        assert!(html.contains("<strong>this</strong>"), "{html}");
+        assert!(to_email_html("![a](https://x/y.png)", false).contains("<img"));
+    }
 
     #[test]
     fn renders_and_keeps_breaks() {
