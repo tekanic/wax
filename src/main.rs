@@ -1239,7 +1239,20 @@ impl MailApp {
         true
     }
 
+    fn busy_sending(&mut self, cx: &mut Context<Self>) -> bool {
+        let busy = self.pending_send.is_some() || self.after_send == Some(AfterSend::Sending);
+        if busy {
+            self.status = "Wait for the message you're sending, or undo it first".into();
+            self.status_is_error = false;
+            cx.notify();
+        }
+        busy
+    }
+
     fn compose(&mut self, _: &Compose, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy_sending(cx) {
+            return;
+        }
         if self.composer.is_some() || self.opening_compose {
             self.show_compose_window(cx);
             return;
@@ -1250,6 +1263,9 @@ impl MailApp {
 
     /// Reply, reply all or forward the selected message.
     fn respond(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy_sending(cx) {
+            return;
+        }
         if self.composer.is_some() || self.opening_compose {
             self.status = "Finish or close the message you're writing first".into();
             self.status_is_error = false;
@@ -1296,6 +1312,9 @@ impl MailApp {
     /// Enter on a message in Drafts reopens it in the composer.
     fn open_draft(&mut self, _: &OpenDraft, window: &mut Window, cx: &mut Context<Self>) {
         if self.active().map(|m| m.name.as_ref()) != Some(mail::DRAFTS) {
+            return;
+        }
+        if self.busy_sending(cx) {
             return;
         }
         if self.composer.is_some() || self.opening_compose {
