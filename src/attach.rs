@@ -213,7 +213,7 @@ impl MailApp {
     }
 
     pub fn save_all_attachments(&mut self, cx: &mut Context<Self>) {
-        let n = self.envelopes.get(self.selected).map_or(0, |e| e.attachments.len());
+        let n = self.reading().map_or(0, |e| e.attachments.len());
         for i in 0..n {
             self.fetch_attachment(i, false, cx);
         }
