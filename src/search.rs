@@ -84,13 +84,13 @@ fn date(s: &str) -> Option<i64> {
 
 /// `7d`, `2m`, `1y` in seconds (a month is 30 days, as Gmail counts).
 fn age(s: &str) -> Option<i64> {
-    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
-    let n: i64 = n.parse().ok().filter(|n| *n >= 0)?;
+    let unit = s.chars().last()?;
+    let n: i64 = s[..s.len() - unit.len_utf8()].parse().ok().filter(|n| *n >= 0)?;
     let day = 86_400;
-    Some(n * match unit.to_ascii_lowercase().as_str() {
-        "d" => day,
-        "m" => 30 * day,
-        "y" => 365 * day,
+    n.checked_mul(match unit.to_ascii_lowercase() {
+        'd' => day,
+        'm' => 30 * day,
+        'y' => 365 * day,
         _ => return None,
     })
 }
@@ -196,9 +196,15 @@ pub fn toggle_word(text: &str, word: &str) -> String {
     if words.iter().any(|t| t.eq_ignore_ascii_case(word)) {
         words.retain(|t| !t.eq_ignore_ascii_case(word));
     } else {
-        // Its opposite (-is:unread for is:unread) would leave nothing to match.
-        let opposite = format!("-{word}");
-        words.retain(|t| !t.eq_ignore_ascii_case(&opposite));
+        // Its opposite (-is:unread or is:read for is:unread) would leave
+        // nothing to match.
+        let negated = format!("-{word}");
+        let flipped = match word {
+            "is:unread" => "is:read",
+            "is:read" => "is:unread",
+            _ => "",
+        };
+        words.retain(|t| !t.eq_ignore_ascii_case(&negated) && !t.eq_ignore_ascii_case(flipped));
         if word.starts_with("newer_than:") {
             words.retain(|t| !t.to_ascii_lowercase().starts_with("newer_than:"));
         }
@@ -276,6 +282,9 @@ mod tests {
         assert_eq!(q.clauses[3].cond, Cond::Before(NOW - 365 * 86_400));
         assert_eq!(date("01/31/2026"), Some(jan31));
         assert!(parse("after:soon", NOW).gmail_only);
+        for typo in ["newer_than:7é", "older_than:é", "newer_than:d", "newer_than:99999999999999999y"] {
+            assert!(parse(typo, NOW).gmail_only, "{typo}");
+        }
     }
 
     #[test]
@@ -304,6 +313,7 @@ mod tests {
         assert_eq!(add_prefix("ana from:", "from:"), "ana from:");
         assert_eq!(add_prefix("", "to:"), "to:");
         assert_eq!(toggle_word("a -is:unread", "is:unread"), "a is:unread");
+        assert_eq!(toggle_word("a is:read", "is:unread"), "a is:unread");
     }
 
     #[test]

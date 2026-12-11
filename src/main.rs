@@ -871,6 +871,9 @@ impl MailApp {
         if query == self.query {
             return;
         }
+        if !query.is_empty() && search::for_gmail(&query).is_empty() {
+            return; // only an operator waiting for its value: keep the list as it is
+        }
         self.query = query.clone();
         if query.is_empty() {
             self.selected = 0;
