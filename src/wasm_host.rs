@@ -84,6 +84,7 @@ type Cache = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(String, 
 pub struct Arrival {
     pub sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, crate::SharedSession>>>,
     pub contents: Cache,
+    pub account: String,
     /// Your addresses for the account: its own and its From identities.
     pub mine: Vec<String>,
     /// (mailbox, id) of every message in the batch, and their Message-IDs.
@@ -116,6 +117,9 @@ impl wax::plugin::host::Host for State {
     fn read_message(&mut self, account: String, mailbox: String, id: String) -> Result<MessageContent, String> {
         if !self.grants.contains(&Permission::ReadBodies) {
             return Err("needs read-bodies".into());
+        }
+        if !account.eq_ignore_ascii_case(&self.arrival.account) {
+            return Err("only the account being handled now can be read".into());
         }
         let ok = match &self.arrival.readable {
             Some(r) => r.contains(&(mailbox.clone(), id.clone())),
@@ -744,6 +748,7 @@ mod tests {
         h.load_from(&root);
         assert!(h.plugins[0].running(), "{:?}", h.plugins[0].broken);
         h.arrival = super::Arrival {
+            account: me.into(),
             mine: vec![me.into()],
             batch: batch.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect(),
             batch_mids: batch.iter().filter_map(|e| e.message_id.clone()).collect(),

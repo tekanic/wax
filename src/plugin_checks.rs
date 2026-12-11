@@ -109,6 +109,7 @@ impl MailApp {
                         return None;
                     }
                     h.arrival = wasm_host::Arrival {
+                        account: a.clone(),
                         mine,
                         readable: Some(HashSet::from([(e.mailbox.clone(), e.id.clone())])),
                         sessions: Arc::new(Mutex::new(session.iter().map(|s| (a.clone(), s.clone())).collect())),
@@ -149,6 +150,7 @@ impl MailApp {
         }
         let mut h = host.lock().unwrap();
         h.arrival = wasm_host::Arrival {
+            account: account.to_string(),
             mine,
             readable: Some(spam.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect()),
             sessions: Arc::new(Mutex::new(HashMap::from([(account.to_string(), session.clone())]))),
@@ -207,6 +209,7 @@ impl MailApp {
                             let mut h = h.lock().unwrap();
                             let version = h.plugins.iter().find(|x| x.id == p).map(|x| x.version()).unwrap_or_default();
                             h.arrival = wasm_host::Arrival {
+                                account: acct.clone(),
                                 mine,
                                 readable: Some(chunk.iter().filter(|e| e.ts >= recent_since).map(|e| (e.mailbox.clone(), e.id.clone())).collect()),
                                 sessions: sessions.clone(),

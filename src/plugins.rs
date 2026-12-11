@@ -265,6 +265,7 @@ impl MailApp {
         let active = *self.account == *account;
         let session = if active { self.preview_session.clone().or_else(|| self.session.clone()) } else { None };
         let arrival = wasm_host::Arrival {
+            account: account.to_string(),
             mine,
             batch: kept.iter().map(|e| (e.mailbox.clone(), e.id.clone())).collect(),
             batch_mids: kept.iter().filter_map(|e| e.message_id.clone()).collect(),
