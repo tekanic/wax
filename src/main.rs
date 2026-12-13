@@ -431,7 +431,7 @@ struct MailApp {
     /// Counts folder opens, so a slow fetch that finishes after a newer
     /// one (open A, then B, then A again) doesn't replace its result.
     open_gen: u64,
-    warnings: std::collections::HashMap<(String, String), Vec<String>>,
+    warnings: std::collections::HashMap<(String, String), Vec<(String, String)>>,
     opened_checks: std::collections::HashSet<(String, String)>,
     scan: Option<plugin_checks::Scan>,
     /// App defaults (font, layout, default signatures).
@@ -1692,22 +1692,25 @@ impl MailApp {
             None => 0,
         }
         .clamp(0, UNDO_SEND_SECS);
-        // White, then red 3, orange 2, yellow 1; green once sent.
+        // Text colour, then red 3, orange 2, yellow 1 (darker shades in light mode); green once sent.
+        let dark = pal().dark;
+        let green = if dark { 0x34d058 } else { 0x1a9a43 };
         let color = match (after, left) {
-            (Some(AfterSend::Sent), _) => 0x34d058,
-            (Some(AfterSend::Sending), _) => 0xffffff,
-            (None, 3) => 0xff3b30,
-            (None, 2) => 0xff9500,
-            (None, 1) => 0xffd60a,
-            _ => 0xffffff,
+            (Some(AfterSend::Sent), _) => rgb(green),
+            (Some(AfterSend::Sending), _) => pal().text,
+            (None, 3) => rgb(if dark { 0xff3b30 } else { 0xd70015 }),
+            (None, 2) => rgb(if dark { 0xff9500 } else { 0xc93400 }),
+            (None, 1) => rgb(if dark { 0xffd60a } else { 0xa05a00 }),
+            _ => pal().text,
         };
+        let (off_fill, off_ring) = if dark { (0x2a1212, 0x3d1d1d) } else { (0xf6dede, 0xe6bcbc) };
         let lamps = div().flex().flex_none().gap_1p5().children((0..UNDO_SEND_SECS).map(move |i| {
             let lit = go || i < left;
             let (fill, ring) = match (sent, go, lit) {
-                (true, _, _) => (0x34d058, 0x7ee2a0),
-                (false, true, _) => (0x2a1212, 0x3d1d1d),
-                (false, false, true) => (0xff2d2d, 0xff8a8a),
-                (false, false, false) => (0x2a1212, 0x3d1d1d),
+                (true, _, _) => (green, if dark { 0x7ee2a0 } else { 0x12722f }),
+                (false, true, _) => (off_fill, off_ring),
+                (false, false, true) => (0xff2d2d, if dark { 0xff8a8a } else { 0xd11a1a }),
+                (false, false, false) => (off_fill, off_ring),
             };
             div().size(px(14.)).rounded_full().bg(rgb(fill)).border_1().border_color(rgb(ring))
         }));
@@ -1728,7 +1731,7 @@ impl MailApp {
                     .font_family("Menlo")
                     .font_weight(FontWeight::BLACK)
                     .italic()
-                    .text_color(rgb(color))
+                    .text_color(color)
                     .child(label)
                     .with_animation(
                         ("countdown", match after { Some(AfterSend::Sent) => 98, Some(AfterSend::Sending) => 99, None => left as usize }),
@@ -1756,7 +1759,7 @@ impl MailApp {
             .rounded_lg()
             .bg(pal().sunken)
             .border_1()
-            .border_color(rgb(if sent { 0x34d058 } else { 0x3d3d47 }))
+            .border_color(if sent { rgb(green) } else { pal().border_strong })
             .flex()
             .items_center()
             .gap_4()
@@ -2334,13 +2337,13 @@ impl MailApp {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut warned: Vec<(String, String, String)> = Vec::new();
+                    let mut warned: Vec<(String, String, String, String)> = Vec::new();
                     let mut problems: Vec<String> = Vec::new();
                     if let (Some(host), Some(store)) = (&host, &store) {
                         for (account, session) in &sessions {
                             let list: Vec<Envelope> = work.iter().zip(&accounts).filter(|(_, a)| *a == account).map(|(e, _)| e.clone()).collect();
                             let out = MailApp::check_moved(host, store, session, account, &list, mine.get(account).cloned().unwrap_or_default(), reason);
-                            warned.extend(out.warned.into_iter().map(|(k, t)| (account.clone(), k, t)));
+                            warned.extend(out.warned.into_iter().map(|(k, p, t)| (account.clone(), k, p, t)));
                             problems.extend(out.problems);
                         }
                     }
@@ -2375,8 +2378,8 @@ impl MailApp {
                     for p in problems {
                         errlog::record("", p);
                     }
-                    for (account, key, text) in warned {
-                        this.warnings.entry((account.clone(), key.clone())).or_default().push(text.clone());
+                    for (account, key, plugin, text) in warned {
+                        this.warnings.entry((account.clone(), key.clone())).or_default().push((plugin.clone(), text.clone()));
                     }
                     if !warned.is_empty() {
                         this.status = format!("{} moved message(s) look suspicious; labelled and kept a warning", warned.len()).into();
@@ -3863,7 +3866,7 @@ impl MailApp {
                         .child(self.render_reader_actions(e, cx))
                         .children(self.render_attachments(e, cx))
                         .child(div().h(px(1.)).bg(pal().border));
-        if has_html {
+        if has_html || e.body.is_some() {
             let key = e.key();
             let blocked = !self.images_allowed.contains(&key)
                 && e.html.as_ref().map(|h| html_view::has_remote_images(h)).unwrap_or(false);
@@ -3913,7 +3916,7 @@ impl MailApp {
                         .mx_auto()
                         .rounded_lg()
                         .overflow_hidden()
-                        .bg(rgb(0xffffff))
+                        .when(has_html, |d| d.bg(rgb(0xffffff)))
                         .child(self.html_view.placeholder()),
                 ),
             );
@@ -3960,7 +3963,7 @@ impl MailApp {
             return div().size_full().bg(pal().bg).into_any_element();
         }
         match self.compose_html(cx) {
-            Some((key, html)) => self.html_view.show(key, &html, true, window),
+            Some((key, html)) => self.html_view.show(key, &html, true, true, window),
             None => self.html_view.hide(),
         }
         let mode = if self.composer.as_ref().is_some_and(|c| !c.suggestions.is_empty()) { Mode::Recipients } else { Mode::Writing };
@@ -3992,7 +3995,7 @@ impl MailApp {
             return div().size_full().bg(pal().bg).into_any_element();
         }
         match self.settings_html() {
-            Some((key, html)) => self.html_view.show(key, &html, true, window),
+            Some((key, html)) => self.html_view.show(key, &html, true, true, window),
             None => self.html_view.hide(),
         }
         let mut context = KeyContext::default();
@@ -4011,8 +4014,15 @@ impl MailApp {
             .into_any_element()
     }
 
+    fn copy_from_message(&mut self, _: &gpui_kit::base::input::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.html_view.copy_selection() {
+            cx.stop_propagation();
+        }
+    }
+
     fn with_actions(&self, d: Div, cx: &mut Context<Self>) -> Div {
         d
+            .capture_action(cx.listener(Self::copy_from_message))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::focus_search))
@@ -4100,15 +4110,26 @@ impl Render for MailApp {
         let html = self
             .reading()
             .filter(|_| self.pending_send.is_none() && self.after_send.is_none() && self.sweep.is_none() && self.splash.is_none())
-            .and_then(|e| e.html.clone().map(|h| (e.key(), h)));
+            .and_then(|e| {
+                let links = !self.links_blocked(e);
+                match (&e.html, &e.body) {
+                    (Some(h), _) => Some((e.key(), h.clone(), links)),
+                    (None, Some(b)) => {
+                        let (mailbox, id) = e.key();
+                        let p = pal();
+                        Some(((mailbox, format!("{id}#plain-{}", p.dark)), html_view::plain_html(b, p.bg, p.text).into(), links))
+                    }
+                    (None, None) => None,
+                }
+            });
         let reviewing = self.pending_send.is_some() || self.after_send.is_some();
         let own = self.compose_html(cx).filter(|_| reviewing && self.sweep.is_none());
         match (own, html) {
             // Your own message: its images are yours, let them load.
-            (Some((key, html)), _) => self.html_view.show(key, &html, true, window),
-            (None, Some((key, html))) => {
+            (Some((key, html)), _) => self.html_view.show(key, &html, true, true, window),
+            (None, Some((key, html, links))) => {
                 let allow = self.images_allowed.contains(&key);
-                self.html_view.show(key, &html, allow, window)
+                self.html_view.show(key, &html, allow, links, window)
             }
             (None, None) => self.html_view.hide(),
         }

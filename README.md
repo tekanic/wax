@@ -127,7 +127,8 @@ one-time senders it flagged 2, both reasonable; on 315 recent messages it flagge
 none of the Inbox and 32 of 135 in Spam (mostly forged senders).
 When it's switched on it sweeps the mail you already have (outside Spam and
 Trash), and it checks a message again when you open it or move it out of Spam,
-so a suspect message carries a ⚠ banner with the reasons wherever you read it.
+so a suspect message carries a ⚠ banner with the reasons wherever you read it,
+and its links are turned off. Links in every other message open in your browser.
 
 **Spam filter** (`plugins/spam`) learns what spam looks like to you: from mail
 you report with `!`, senders you block with `b`, and mail you rescue from Spam or

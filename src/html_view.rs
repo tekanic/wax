@@ -15,6 +15,8 @@
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
     NewWindowResponse, Rect, WebView, WebViewBuilder,
@@ -32,38 +34,54 @@ const BASE_STYLE: &str = "<style>html{background:#ffffff;color:#111;}\
     body{margin:20px;font:14px -apple-system,BlinkMacSystemFont,Helvetica,sans-serif;\
     word-wrap:break-word;}img{max-width:100%;height:auto;}</style>";
 
+const NO_LINKS_STYLE: &str = "<style>a,a *{pointer-events:none!important;cursor:default!important;\
+    color:inherit!important;text-decoration:none!important;}</style>";
+
 pub struct HtmlView {
     webview: Option<Rc<WebView>>,
     /// (mailbox, id, images allowed) of the document currently loaded.
-    loaded: Option<(String, String, bool)>,
+    loaded: Option<(String, String, bool, bool)>,
     last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     visible: bool,
+    links: Arc<AtomicBool>,
 }
 
 impl HtmlView {
     pub fn new() -> Self {
-        Self { webview: None, loaded: None, last_bounds: Rc::new(Cell::new(None)), visible: false }
+        Self {
+            webview: None,
+            loaded: None,
+            last_bounds: Rc::new(Cell::new(None)),
+            visible: false,
+            links: Arc::new(AtomicBool::new(true)),
+        }
     }
 
     /// Show `html` for message `key`, creating the view on first use.
-    pub fn show(&mut self, key: (String, String), html: &str, allow_images: bool, window: &Window) {
-        let key = (key.0, key.1, allow_images);
+    pub fn show(&mut self, key: (String, String), html: &str, allow_images: bool, links: bool, window: &Window) {
+        let key = (key.0, key.1, allow_images, links);
+        self.links.store(links, Ordering::Relaxed);
+        let (nav, popup) = (self.links.clone(), self.links.clone());
         match &self.webview {
             None => {
                 let built = WebViewBuilder::new()
-                    .with_html(prepare(html, allow_images))
+                    .with_html(prepare(html, allow_images, links))
                     .with_bounds(rect(0., 0., 1., 1.))
                     .with_devtools(false)
                     .with_javascript_disabled()
-                    .with_navigation_handler(|url| {
+                    .with_navigation_handler(move |url| {
                         if stays_in_view(&url) {
                             return true;
                         }
-                        open_external(&url);
+                        if nav.load(Ordering::Relaxed) {
+                            open_external(&url);
+                        }
                         false
                     })
-                    .with_new_window_req_handler(|url, _| {
-                        open_external(&url);
+                    .with_new_window_req_handler(move |url, _| {
+                        if popup.load(Ordering::Relaxed) {
+                            open_external(&url);
+                        }
                         NewWindowResponse::Deny
                     })
                     .build_as_child(window);
@@ -79,7 +97,7 @@ impl HtmlView {
             }
             Some(webview) => {
                 if self.loaded.as_ref() != Some(&key) {
-                    webview.load_html(&prepare(html, allow_images)).ok();
+                    webview.load_html(&prepare(html, allow_images, links)).ok();
                     self.loaded = Some(key);
                 }
                 if !self.visible {
@@ -88,6 +106,29 @@ impl HtmlView {
                 }
             }
         }
+    }
+
+    pub fn copy_selection(&self) -> bool {
+        use objc2::runtime::AnyObject;
+        use objc2::{msg_send, sel};
+        use wry::WebViewExtMacOS;
+        let Some(webview) = self.webview.as_ref().filter(|_| self.visible) else { return false };
+        let wk = webview.webview();
+        let window = webview.ns_window();
+        unsafe {
+            let first: Option<&AnyObject> = msg_send![&*window, firstResponder];
+            let Some(first) = first else { return false };
+            let is_view: bool = msg_send![first, respondsToSelector: sel!(isDescendantOf:)];
+            if !is_view {
+                return false;
+            }
+            let inside: bool = msg_send![first, isDescendantOf: &*wk];
+            if !inside {
+                return false;
+            }
+            let _: () = msg_send![&*wk, copy: Option::<&AnyObject>::None];
+        }
+        true
     }
 
     pub fn hide(&mut self) {
@@ -137,8 +178,66 @@ pub fn has_remote_images(html: &str) -> bool {
         || lower.contains("src=http")
 }
 
+pub fn plain_html(text: &str, bg: Rgba, fg: Rgba) -> String {
+    let css = |c: Rgba| {
+        format!("#{:02x}{:02x}{:02x}", (c.r * 255.).round() as u8, (c.g * 255.).round() as u8, (c.b * 255.).round() as u8)
+    };
+    let body = linkify(text);
+    format!(
+        "<style>html{{background:{bg};color:{fg};}}body{{margin:4px 8px 24px;max-width:760px;\
+         line-height:1.45;white-space:pre-wrap;}}</style><body>{body}</body>",
+        bg = css(bg),
+        fg = css(fg)
+    )
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn link_at(text: &str, at: usize) -> Option<usize> {
+    let rest = &text[at..];
+    let lower = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.")) {
+        return None;
+    }
+    if text[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '/' || c == '.' || c == '@') {
+        return None;
+    }
+    let mut end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"')).unwrap_or(rest.len());
+    while end > 0 && rest[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', ']', '\'']) {
+        let opens = rest[..end].matches('(').count();
+        if rest[..end].ends_with(')') && opens >= rest[..end].matches(')').count() {
+            break;
+        }
+        end -= 1;
+    }
+    let min = if lower.starts_with("www.") { 5 } else { lower.find("//").unwrap_or(0) + 3 };
+    (end >= min).then_some(end)
+}
+
+fn linkify(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut plain = 0;
+    let mut i = 0;
+    while i < text.len() {
+        if let Some(len) = link_at(text, i) {
+            let url = &text[i..i + len];
+            let href = if url.to_ascii_lowercase().starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+            out.push_str(&escape(&text[plain..i]));
+            out.push_str(&format!("<a href=\"{}\">{}</a>", escape(&href), escape(url)));
+            i += len;
+            plain = i;
+        } else {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out.push_str(&escape(&text[plain..]));
+    out
+}
+
 /// Put the CSP and base styles first, ahead of anything in the mail.
-fn prepare(html: &str, allow_images: bool) -> String {
+fn prepare(html: &str, allow_images: bool, links: bool) -> String {
     let csp = if allow_images { CSP_IMAGES } else { CSP_STRICT };
     let body = defuse(html);
     let trimmed = body.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
@@ -149,7 +248,8 @@ fn prepare(html: &str, allow_images: bool) -> String {
         },
         _ => ("<!DOCTYPE html>", trimmed),
     };
-    format!("{doctype}<html><head><meta charset=\"utf-8\">{csp}{BASE_STYLE}{rest}")
+    let no_links = if links { "" } else { NO_LINKS_STYLE };
+    format!("{doctype}<html><head><meta charset=\"utf-8\">{csp}{BASE_STYLE}{no_links}{rest}")
 }
 
 /// Rename every `http-equiv` in the message, so no `<meta http-equiv>` in
@@ -182,7 +282,7 @@ fn stays_in_view(url: &str) -> bool {
 fn open_external(url: &str) {
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
-        std::process::Command::new("open").arg(url).spawn().ok();
+        std::process::Command::new("/usr/bin/open").arg(url).spawn().ok();
     }
 }
 
@@ -202,7 +302,7 @@ mod tests {
             "<img src=https://t/p.gif><html><head></head></html>",
             "plain <b>fragment</b>",
         ] {
-            let doc = prepare(mail, false);
+            let doc = prepare(mail, false, true);
             assert!(csp_at(&doc) < doc.find(mail).unwrap(), "{doc}");
             assert!(doc.starts_with("<!DOCTYPE html><html><head>"));
         }
@@ -210,14 +310,14 @@ mod tests {
 
     #[test]
     fn keeps_the_mails_doctype_first() {
-        let doc = prepare("\u{feff}  <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0\"><html>x</html>", false);
+        let doc = prepare("\u{feff}  <!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0\"><html>x</html>", false, true);
         assert!(doc.starts_with("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0\"><html><head>"));
         assert_eq!(doc.matches("DOCTYPE").count(), 1);
     }
 
     #[test]
     fn disables_refresh_and_other_http_equiv() {
-        let doc = prepare("<META HTTP-EQUIV=\"refresh\" content=\"0;url=https://x\"><meta http-equiv=Set-Cookie>", false);
+        let doc = prepare("<META HTTP-EQUIV=\"refresh\" content=\"0;url=https://x\"><meta http-equiv=Set-Cookie>", false, true);
         assert_eq!(doc.to_ascii_lowercase().matches("http-equiv").count(), 1);
         assert!(doc.contains("<META data-wax-equiv=\"refresh\""));
         assert!(doc.contains("<meta data-wax-equiv=Set-Cookie>"));
@@ -230,5 +330,23 @@ mod tests {
         assert!(!stays_in_view("data:text/html,<p>hi"));
         assert!(!stays_in_view("about:srcdoc"));
         assert!(!stays_in_view("https://example.com"));
+    }
+
+    #[test]
+    fn plain_text_links_are_clickable() {
+        let h = super::linkify("See https://erblue.com/loms, or www.example.com. Not a@www.x.com <b>");
+        assert!(h.contains(r#"<a href="https://erblue.com/loms">https://erblue.com/loms</a>,"#), "{h}");
+        assert!(h.contains(r#"<a href="https://www.example.com">www.example.com</a>."#), "{h}");
+        assert!(!h.contains("www.x.com</a>"), "{h}");
+        assert!(h.contains("&lt;b&gt;"), "{h}");
+        let h = super::linkify("(https://x.com/a_(b)) and https://");
+        assert!(h.contains(r#"href="https://x.com/a_(b)""#), "{h}");
+        assert!(!h.contains(r#"href="https://""#), "{h}");
+    }
+
+    #[test]
+    fn flagged_mail_has_its_links_switched_off() {
+        assert!(super::prepare("<a href=\"https://x\">x</a>", false, false).contains("pointer-events:none"));
+        assert!(!super::prepare("<a href=\"https://x\">x</a>", false, true).contains("pointer-events:none"));
     }
 }
