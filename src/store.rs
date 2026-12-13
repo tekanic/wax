@@ -934,11 +934,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn warnings(&self, account: &str, key: &str) -> Vec<String> {
-        let Ok(mut stmt) = self.conn.prepare("SELECT text FROM plugin_warnings WHERE account = ?1 AND message_key = ?2 ORDER BY plugin") else {
+    pub fn warnings(&self, account: &str, key: &str) -> Vec<(String, String)> {
+        let Ok(mut stmt) = self.conn.prepare("SELECT plugin, text FROM plugin_warnings WHERE account = ?1 AND message_key = ?2 ORDER BY plugin") else {
             return Vec::new();
         };
-        stmt.query_map(params![account, key], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default()
+        stmt.query_map(params![account, key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map(|rows| rows.filter_map(|r| r.ok()).collect()).unwrap_or_default()
     }
 
     pub fn mark_checked(&self, account: &str, keys: &[String], plugin: &str, version: &str) -> Result<()> {
@@ -1218,7 +1218,7 @@ mod thread_tests {
         assert!(!store.checked_by_all(me, &super::message_key(&d), &plugins));
         store.add_warning(me, "<a@x>", "phishing", "Possible phishing: x").unwrap();
         store.add_warning(me, "<a@x>", "phishing", "Possible phishing: y").unwrap();
-        assert_eq!(store.warnings(me, "<a@x>"), ["Possible phishing: y"]);
+        assert_eq!(store.warnings(me, "<a@x>"), [("phishing".to_string(), "Possible phishing: y".to_string())]);
         assert!(store.warnings(me, "<b@x>").is_empty());
     }
 }

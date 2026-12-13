@@ -13,6 +13,8 @@ pub struct Scan {
     pub labelled: usize,
 }
 
+pub const PHISHING_PLUGIN: &str = "phishing";
+
 fn keep_safe(reason: CheckReason, actions: Vec<Action>) -> Vec<Action> {
     if reason == CheckReason::Arrived {
         return actions;
@@ -24,7 +26,7 @@ fn keep_safe(reason: CheckReason, actions: Vec<Action>) -> Vec<Action> {
 }
 
 pub struct Outcome {
-    pub warned: Vec<(String, String)>,
+    pub warned: Vec<(String, String, String)>,
     pub labelled: usize,
     pub problems: Vec<String>,
 }
@@ -46,7 +48,7 @@ pub fn record(
             for a in &actions {
                 if let Action::Warn(text) = a {
                     store.locked().add_warning(account, &key, &plugin, text).ok();
-                    out.warned.push((key.clone(), text.clone()));
+                    out.warned.push((key.clone(), plugin.clone(), text.clone()));
                 }
             }
             let mail: Vec<Action> = actions.into_iter().filter(|a| matches!(a, Action::AddLabel(_))).collect();
@@ -71,7 +73,16 @@ pub fn record(
 
 impl MailApp {
     pub fn message_warnings(&self, e: &Envelope) -> Vec<String> {
-        self.warnings.get(&(self.account_of(e).to_string(), message_key(e))).cloned().unwrap_or_default()
+        self.warnings
+            .get(&(self.account_of(e).to_string(), message_key(e)))
+            .map(|w| w.iter().map(|(_, t)| t.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn links_blocked(&self, e: &Envelope) -> bool {
+        self.warnings
+            .get(&(self.account_of(e).to_string(), message_key(e)))
+            .is_some_and(|w| w.iter().any(|(plugin, _)| plugin == PHISHING_PLUGIN))
     }
 
     pub fn load_warnings(&mut self, e: &Envelope) {
@@ -130,7 +141,7 @@ impl MailApp {
                     crate::errlog::record(&account, p);
                 }
                 if !out.warned.is_empty() {
-                    this.warnings.insert((account.clone(), key.clone()), out.warned.into_iter().map(|(_, t)| t).collect());
+                    this.warnings.insert((account.clone(), key.clone()), out.warned.into_iter().map(|(_, p, t)| (p, t)).collect());
                 }
                 if out.labelled > 0 {
                     this.refresh_folders(cx);
@@ -245,8 +256,8 @@ impl MailApp {
                                 this.status = format!("{name}: checked {} of {} messages…", group_digits(s.done as u64), group_digits(s.total as u64)).into();
                                 this.status_is_error = false;
                             }
-                            for (key, text) in out.warned {
-                                this.warnings.entry((account.clone(), key)).or_default().push(text);
+                            for (key, plugin, text) in out.warned {
+                                this.warnings.entry((account.clone(), key)).or_default().push((plugin, text));
                             }
                             cx.notify();
                         })
@@ -323,6 +334,7 @@ impl MailApp {
                 .text_xs()
                 .text_color(pal().warning)
                 .children(found.into_iter().map(|t| div().child(format!("⚠ {t}"))))
+                .when(self.links_blocked(e), |d| d.child(div().child("Links in this message are turned off.")))
                 .into_any_element(),
         )
     }
