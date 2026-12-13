@@ -1052,7 +1052,7 @@ pub fn attachment_parts<'a>(
             .unwrap_or_else(|| "application/octet-stream".into());
         let cid = part.content_id().map(|c| c.trim().trim_matches(|c| c == '<' || c == '>').to_string());
         let shown_inline = match (html, &cid) {
-            (Some(h), Some(c)) if !c.is_empty() => h.contains(&format!("cid:{c}")),
+            (Some(h), Some(c)) if !c.is_empty() => has_cid(h, c),
             _ => false,
         };
         if shown_inline || part.contents().is_empty() {
@@ -1092,14 +1092,7 @@ fn with_images(msg: &mail_parser::Message, html: Option<String>, text: &str) -> 
         );
         let cid = part.content_id().map(|c| c.trim().trim_matches(|c| c == '<' || c == '>').to_string());
         let placed = match (&mut html, cid) {
-            (Some(h), Some(cid)) if !cid.is_empty() => {
-                let needle = format!("cid:{cid}");
-                let found = h.contains(&needle);
-                if found {
-                    *h = h.replace(&needle, &uri);
-                }
-                found
-            }
+            (Some(h), Some(cid)) if !cid.is_empty() => replace_cid(h, &cid, &uri),
             _ => false,
         };
         if !placed {
@@ -1135,6 +1128,36 @@ fn with_images(msg: &mail_parser::Message, html: Option<String>, text: &str) -> 
             escape_html(text)
         ),
     })
+}
+
+fn cid_spans(h: &str, cid: &str) -> Vec<(usize, usize)> {
+    let needle = format!("cid:{cid}");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(i) = h[from..].find(&needle).map(|i| i + from) {
+        let end = i + needle.len();
+        let whole = h[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '$' | '%' | '+')));
+        if whole {
+            out.push((i, end));
+        }
+        from = end;
+    }
+    out
+}
+
+fn has_cid(h: &str, cid: &str) -> bool {
+    !cid_spans(h, cid).is_empty()
+}
+
+fn replace_cid(h: &mut String, cid: &str, with: &str) -> bool {
+    let spans = cid_spans(h, cid);
+    for &(start, end) in spans.iter().rev() {
+        h.replace_range(start..end, with);
+    }
+    !spans.is_empty()
 }
 
 fn escape_html(s: &str) -> String {
@@ -1863,5 +1886,38 @@ mod label_tests {
         assert!(c.headers.contains(&("Reply-To".to_string(), "b@y.com".to_string())), "{:?}", c.headers);
         assert!(c.headers.iter().any(|(k, v)| k == "Authentication-Results" && v == "mx.google.com; dmarc=fail"), "{:?}", c.headers);
         assert_eq!(c.links, [("here".to_string(), "http://1.2.3.4/x".to_string())]);
+    }
+}
+
+#[cfg(test)]
+mod inline_image_tests {
+    use super::{attachment_parts, replace_cid, with_images};
+
+    #[test]
+    fn a_cid_never_matches_the_start_of_a_longer_one() {
+        let mut h = String::from(r#"<img src="cid:sig-logo"><img src="cid:sig-logo2">"#);
+        assert!(replace_cid(&mut h, "sig-logo", "A"));
+        assert_eq!(h, r#"<img src="A"><img src="cid:sig-logo2">"#);
+        assert!(replace_cid(&mut h, "sig-logo2", "B"));
+        assert_eq!(h, r#"<img src="A"><img src="B">"#);
+    }
+
+    #[test]
+    fn both_signature_logos_show_in_place() {
+        let mut d = crate::compose::Draft::new();
+        d.to = "jim@example.com".into();
+        d.body = "Hi".into();
+        let mut sig = crate::signature::Signature::new("Work");
+        sig.layout = crate::signature::Layout::TwoLogos;
+        sig.logo = Some(("image/png".into(), vec![0x89, b'P', b'N', b'G', 1]));
+        sig.logo2 = Some(("image/png".into(), vec![0x89, b'P', b'N', b'G', 2]));
+        let (raw, _) = crate::compose::build_message(&d, "me@example.com", true, Some(&sig)).unwrap();
+        let msg = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let html = msg.body_html(0).map(|h| h.to_string());
+        assert!(attachment_parts(&msg, html.as_deref()).is_empty());
+        let shown = with_images(&msg, html, "").unwrap();
+        assert!(!shown.contains("cid:"), "{shown}");
+        assert!(!shown.contains("<figure"), "no logo falls to the gallery: {shown}");
+        assert!(shown.contains("iVBORwE=") && shown.contains("iVBORwI="), "{shown}");
     }
 }
