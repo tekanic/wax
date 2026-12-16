@@ -193,6 +193,9 @@ impl Store {
         if conn.execute("ALTER TABLE bodies ADD COLUMN v3 INTEGER", []).is_ok() {
             conn.execute("DELETE FROM bodies", [])?;
         }
+        if conn.execute("ALTER TABLE bodies ADD COLUMN v9 INTEGER", []).is_ok() {
+            conn.execute("DELETE FROM bodies WHERE html LIKE '%data:image/%'", [])?;
+        }
         // Some Workspace servers list the inbox as "Inbox"; it's INBOX here.
         conn.execute("UPDATE OR IGNORE envelopes SET mailbox = 'INBOX' WHERE mailbox != 'INBOX' AND lower(mailbox) = 'inbox'", []).ok();
         conn.execute("DELETE FROM envelopes WHERE mailbox != 'INBOX' AND lower(mailbox) = 'inbox'", []).ok();
@@ -1081,6 +1084,28 @@ mod thread_tests {
         assert_eq!(found("after:2024/01/01"), ["2"]);
         assert_eq!(found("before:2024/01/01"), ["1", "3"]);
         assert!(found("label:work").is_empty(), "left to Gmail");
+    }
+
+    #[test]
+    fn bodies_with_images_render_again_after_upgrade() {
+        let store = scratch("rerender");
+        let me = "me@x.com";
+        let logo = r#"<img src="data:image/png;base64,iVBORw0=">"#;
+        store.save_body(me, "Sent", "1", "with logo", Some(logo), "", &[]).unwrap();
+        store.save_body(me, "Sent", "2", "plain", Some("<p>hi</p>"), "", &[]).unwrap();
+        let path = store.conn.path().unwrap().to_string();
+        store.conn.execute("ALTER TABLE bodies DROP COLUMN v9", []).unwrap();
+        drop(store);
+        let store = Store::open_at(std::path::Path::new(&path)).unwrap();
+        let ids: Vec<String> = store
+            .conn
+            .prepare("SELECT id FROM bodies ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ids, ["2"]);
     }
 
     #[test]
