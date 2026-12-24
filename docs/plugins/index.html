@@ -653,7 +653,8 @@ that message when you picked one in the conversation strip.</li>
 The plugin supplies the rows and the keys. Wax draws the list, moves
 with <code>j</code>/<code>k</code> and the arrows, and closes with
 <code>esc</code>. Wax also holds each decision for the undo window
-(<code>⌘Z</code>), then writes the sender rule and moves the mail.</p>
+(<code>⌘Z</code>, or <code>Ctrl+Z</code> on Linux), then writes the
+sender rule and moves the mail.</p>
 <div class="sourceCode" id="cb8"><pre
 class="sourceCode rust"><code class="sourceCode rust"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span> get_sender_view(account<span class="op">:</span> <span class="dt">String</span>) <span class="op">-&gt;</span> <span class="dt">Option</span><span class="op">&lt;</span>SenderView<span class="op">&gt;</span> <span class="op">{</span></span>
 <span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> rows <span class="op">=</span> <span class="pp">wax::plugin::host::</span>senders(<span class="op">&amp;</span>account<span class="op">,</span> <span class="dv">500</span>)<span class="op">.</span>unwrap_or_default()<span class="op">;</span></span>

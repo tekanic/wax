@@ -299,7 +299,7 @@ interface host {
     /// other mail from (not counting the Lobby, Spam, Trash or this batch).
     knows-sender: func(message: envelope) -> bool;
 
-    /// Seconds east of UTC on this Mac right now (for local times).
+    /// Seconds east of UTC on this computer right now (for local times).
     utc-offset: func() -> s32;
 
     /// Needs `storage`. Per-plugin key-value store.

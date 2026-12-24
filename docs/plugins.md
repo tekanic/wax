@@ -311,7 +311,7 @@ Command {
 A sender view is a keyboard-driven list of senders, like the Sweep. The plugin
 supplies the rows and the keys. Wax draws the list, moves with `j`/`k` and the
 arrows, and closes with `esc`. Wax also holds each decision for the undo
-window (`⌘Z`), then writes the sender rule and moves the mail.
+window (`⌘Z`, or `Ctrl+Z` on Linux), then writes the sender rule and moves the mail.
 
 ```rust
 fn get_sender_view(account: String) -> Option<SenderView> {

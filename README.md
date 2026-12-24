@@ -4,7 +4,7 @@
 
 Mail, fast. Extend it with plugins.
 
-Wax is a keyboard-first mail app for macOS and Linux, written in Rust, drawn on the GPU
+Wax is a keyboard-first mail app for Mac and Linux, written in Rust, drawn on the GPU
 with [GPUI](https://gpui.rs) (Zed's UI framework) and backed by a local SQLite
 cache. The core reads, writes and files your mail; everything else is a
 sandboxed WebAssembly plugin you choose.
@@ -233,7 +233,9 @@ blocks/<name>.md                    blocks for the composer (see Blocks)
 dictionary.txt                      words the spelling check accepts, one per line
 ```
 
-`~/Library/Application Support/gpui-mail/` keeps what isn't a setting:
+The data folder keeps what isn't a setting. It's
+`~/Library/Application Support/gpui-mail/` on a Mac and `~/.local/share/gpui-mail/` on
+Linux, and holds
 `cache.sqlite` (only what can be fetched from Gmail again, plus the unsent-message
 autosave), `errors.log` (Settings → Problems) and `google-client.json`, your Google
 OAuth client. That one is a secret, so it stays out of `~/.config`. Settings from
@@ -277,6 +279,8 @@ bindings, the hint bar at the bottom of the window and the `g` menu.
 `~/.config/wax/keymap.toml` changes any of them: a section per place
 (`[list]`, `[writing]`, `[global]`…), lines like `"shift-e" = "archive"`, and
 `"none"` to switch a key off. Mistakes show in the status bar and Settings → Problems.
+
+Keys are written the Mac way here. On Linux, use **Ctrl** for `⌘` and **Alt** for `⌥`.
 
 | Keys | Where | Does |
 | --- | --- | --- |
@@ -391,7 +395,7 @@ Test a login without the UI: `cargo run -- --check` (first account).
 - [x] Spam filter that learns from what you report, block and rescue
 - [x] Spelling and grammar while you write
 - [ ] MCP server, so an AI assistant can search and draft with the access you grant
-- [ ] AI summaries and a morning brief, with your own API key, run on your Mac
+- [ ] AI summaries and a morning brief, with your own API key, run on your computer
 - [ ] A place to find and install plugins, including paid ones
 
 **Mail**
@@ -399,14 +403,15 @@ Test a login without the UI: `cargo run -- --check` (first account).
 - [ ] Contacts
 - [ ] Send later
 - [ ] Other providers: Outlook, iCloud and plain IMAP
-- [ ] VoiceOver and keyboard accessibility review
+- [ ] Screen reader (VoiceOver, Orca) and keyboard accessibility review
 
 Ideas and bug reports are welcome in [Issues](https://github.com/tekanic/wax/issues).
 
 ## Development
 
-Requires Rust 1.100+ (pinned to `stable` in `rust-toolchain.toml`). If
-Homebrew's Rust shadows rustup's, put rustup's toolchain first:
+Requires Rust 1.100+ (pinned to `stable` in `rust-toolchain.toml`). On Linux,
+`cargo run` is enough once the packages in `scripts/install-linux.sh` are installed.
+On a Mac, if Homebrew's Rust shadows rustup's, put rustup's toolchain first:
 
 ```sh
 T=~/.rustup/toolchains/stable-aarch64-apple-darwin/bin
@@ -415,14 +420,14 @@ PATH=$T:$PATH RUSTC=$T/rustc cargo run
 
 `cargo test` runs the host's tests, including the built plugins;
 `scripts/build-plugins.sh` builds `plugins/*` for `wasm32-wasip2`;
-`scripts/bundle.sh debug` makes a debug bundle in `target/debug/Wax.app`;
+`scripts/bundle.sh debug` makes a debug bundle in `target/debug/Wax.app` (Mac only);
 `cargo run -- --check` tests a login without the UI. The repository and binary
 are called `gpui-mail`; the app is Wax.
 
 **The website** lives in `docs/` and is served by GitHub Pages.
 `scripts/build-site.sh` (needs pandoc) builds the user guide from this README
-and the plugin guide from `docs/plugins.md`. `scripts/screenshots.sh` (needs
-`cwebp`) retakes the screenshots in `docs/shots/` from **demo mode**: Wax with
+and the plugin guide from `docs/plugins.md`. `scripts/screenshots.sh` (Mac only,
+needs `cwebp`) retakes the screenshots in `docs/shots/` from **demo mode**: Wax with
 `WAX_DEMO=1` and a throwaway `HOME` filled with made-up mail by
 `gpui-mail --make-demo`, which never touches the network or your real mail.
 Set `WAX_SHOT_POS` to a spot on a Retina display for sharp captures.
