@@ -24,7 +24,7 @@
 </header>
 <main class="wrap compare">
   <h1>Wax and the other Mac mail apps</h1>
-  <p class="lede">How Wax compares with the mail apps Mac users usually choose between: what they cost, whether you can read the code, how they're built, what you can add to them, and what they cost your Mac to run.</p>
+  <p class="lede">How Wax compares with the mail apps Mac users usually choose between: what they cost, whether you can read the code, how they're built, what you can add to them, and what they cost your Mac to run. Wax also runs on Linux; the comparison here is on the Mac.</p>
 
   <section aria-labelledby="glance">
     <h2 id="glance">At a glance</h2>
@@ -34,7 +34,7 @@
           <tr><th scope="col">App</th><th scope="col">Price</th><th scope="col">Source code</th><th scope="col">Built with</th><th scope="col">Add features with</th><th scope="col">Accounts</th><th scope="col">Your login</th></tr>
         </thead>
         <tbody>
-          <tr class="us"><th scope="row">Wax</th><td>Free</td><td>Open, GPL-3.0</td><td>Rust on GPUI, drawn on the GPU</td><td>Sandboxed WebAssembly plugins</td><td>Gmail and Google Workspace</td><td>Keychain on your Mac; Wax talks to Google directly</td></tr>
+          <tr class="us"><th scope="row">Wax</th><td>Free</td><td>Open, GPL-3.0</td><td>Rust on GPUI, drawn on the GPU</td><td>Sandboxed WebAssembly plugins</td><td>Gmail and Google Workspace</td><td>On your computer; Wax talks to Google directly</td></tr>
           <tr><th scope="row">Apple Mail</th><td>Free with macOS</td><td>Closed</td><td>Native</td><td>MailKit extensions, which Apple keeps narrow</td><td>Any</td><td>On your Mac</td></tr>
           <tr><th scope="row">Mimestream</th><td>$49.99 a year</td><td>Closed</td><td>Native: Swift, SwiftUI, AppKit</td><td>None</td><td>Google accounts</td><td>On your Mac; its push service never gets your Google sign-in</td></tr>
           <tr><th scope="row">Spark</th><td>Free; Plus $99 a year</td><td>Closed</td><td>Electron (a bundled Chromium)</td><td>Built-in integrations only</td><td>Any</td><td>Encrypted on Spark's servers</td></tr>
@@ -71,10 +71,10 @@
   <section aria-labelledby="why">
     <h2 id="why">Where Wax is ahead</h2>
     <ul class="choices">
-      <li><h3>Speed</h3><p>Wax is drawn on the GPU with GPUI, the framework behind the Zed editor, and every header is cached on your Mac in SQLite. Folders open the moment you click, search covers mail you haven't opened, and nothing waits on a web page to render. Spark, by contrast, ships a whole Chromium browser inside the app: 373&nbsp;MB of its 720&nbsp;MB.</p></li>
+      <li><h3>Speed</h3><p>Wax is drawn on the GPU with GPUI, the framework behind the Zed editor, and every header is cached on your computer in SQLite. Folders open the moment you click, search covers mail you haven't opened, and nothing waits on a web page to render. Spark, by contrast, ships a whole Chromium browser inside the app: 373&nbsp;MB of its 720&nbsp;MB.</p></li>
       <li><h3>Security</h3><p>Wax is written in Rust, which rules out a whole class of bugs before the app is built. That class matters: Google found that about 70% of serious Chrome security bugs were memory-safety problems, and Microsoft reported the same share for its own security fixes. HTML mail opens in a sandboxed WebKit view with scripts off and remote images blocked until you ask for them.</p></li>
       <li><h3>Plugins that can't phone home</h3><p>Thunderbird add-ons are JavaScript that asks you for permissions. Apple's MailKit is narrow enough that many Apple Mail plug-ins never came back after Apple dropped the old kind in macOS Sonoma. Wax plugins run in WebAssembly with no files, no network and limits on memory and time, so a plugin can sort, label and warn but can't send your mail anywhere.</p></li>
-      <li><h3>Your login stays yours</h3><p>There's no Wax account and no Wax server. Your Google sign-in lives in the macOS Keychain and Wax connects to Gmail itself. Spark keeps account credentials, encrypted, on its own servers so it can run features like Send Later, and the new Outlook for Mac connects through Microsoft's cloud.</p></li>
+      <li><h3>Your login stays yours</h3><p>There's no Wax account and no Wax server. Your Google sign-in lives in the macOS Keychain (your desktop's keyring on Linux) and Wax connects to Gmail itself. Spark keeps account credentials, encrypted, on its own servers so it can run features like Send Later, and the new Outlook for Mac connects through Microsoft's cloud.</p></li>
       <li><h3>Open source, at no cost</h3><p>Only Wax and Thunderbird let you read every line. Wax is free under the GPL-3.0, and the plugin interface is MIT, so anyone can write and share plugins. Compare Mimestream at $49.99 a year, Airmail Pro at $49.99 a year, or Superhuman at $300 a year.</p></li>
     </ul>
   </section>
@@ -84,9 +84,9 @@
     <p>Wax is young, so here's where it isn't the right fit yet.</p>
     <ul class="plain">
       <li><strong>You don't use Gmail.</strong> Wax works with Gmail and Google Workspace only for now. Apple Mail, Thunderbird and MailMate handle any IMAP account, and Outlook is the natural pick for Microsoft accounts.</li>
-      <li><strong>You want the same app on your phone.</strong> Wax is Mac only. Apple Mail, Spark and Airmail have iPhone apps.</li>
+      <li><strong>You want the same app on your phone.</strong> Wax runs on Mac and Linux computers only. Apple Mail, Spark and Airmail have iPhone apps.</li>
       <li><strong>You want a calendar in your mail app.</strong> Outlook and Thunderbird include one; Wax doesn't.</li>
-      <li><strong>You need a signed download and support.</strong> For now Wax is built from source, on Apple silicon Macs. The paid apps come signed, with support behind them.</li>
+      <li><strong>You need a signed download and support.</strong> For now Wax is built from source, on Apple silicon Macs and Linux. The paid apps come signed, with support behind them.</li>
       <li><strong>You share inboxes with a team.</strong> Spark and Superhuman have team features Wax doesn't.</li>
     </ul>
   </section>

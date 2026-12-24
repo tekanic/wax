@@ -4,20 +4,20 @@
 
 Mail, fast. Extend it with plugins.
 
-Wax is a keyboard-first mail app for macOS, written in Rust, drawn on the GPU
+Wax is a keyboard-first mail app for macOS and Linux, written in Rust, drawn on the GPU
 with [GPUI](https://gpui.rs) (Zed's UI framework) and backed by a local SQLite
 cache. The core reads, writes and files your mail; everything else is a
 sandboxed WebAssembly plugin you choose.
 
 **Website:** [tekanic.github.io/wax](https://tekanic.github.io/wax/)
 
-> Early release. Gmail and Google Workspace accounts on Apple silicon Macs.
+> Early release. Gmail and Google Workspace accounts, on Apple silicon Macs and Linux.
 > There's no signed download yet: build it from source (below).
 
 ## Features
 
 **Reading**
-- Every header cached on your Mac (SQLite): folders open at once, mail reads
+- Every header cached on your computer (SQLite): folders open at once, mail reads
   offline, and search covers mail you haven't opened, merged with Gmail's own
   search across All Mail.
 - Conversations: one row per thread, your replies included; archive, delete,
@@ -34,7 +34,7 @@ sandboxed WebAssembly plugin you choose.
   wrote to, the subject and the text.
 - HTML mail in a sandboxed WebKit view: no scripts, remote images and tracking
   pixels blocked until you load them, links open in your browser.
-- New mail checked every 30 seconds, with a Dock badge and notifications.
+- New mail checked every 30 seconds, with notifications and, on the Mac, a Dock badge.
 
 **Writing**
 - Compose opens in its own window, so you can keep reading and searching your
@@ -54,8 +54,8 @@ sandboxed WebAssembly plugin you choose.
 - Archive, delete, star, Important, labels and bulk select, with undo.
 - Sender rules: file a sender's past and future mail in one key, or block them.
 
-**Your Mac, your way**
-- Any Zed theme, light and dark, following the Mac's appearance.
+**Your computer, your way**
+- Any Zed theme, light and dark, following the system's appearance.
 - Settings, rules, signatures, keys and themes are plain text in
   `~/.config/wax`, picked up as you save them.
 - The layout adapts from a 720px window to an ultrawide; Wax remembers where
@@ -63,7 +63,9 @@ sandboxed WebAssembly plugin you choose.
 
 ## Install
 
-Wax builds from source on an Apple silicon Mac, or on [Linux](#linux).
+Wax builds from source on an Apple silicon Mac or on Linux.
+
+### Mac
 
 ```sh
 git clone https://github.com/tekanic/wax.git && cd wax
@@ -83,7 +85,10 @@ scripts/install-linux.sh              # build, install to ~/.local, add to the l
 scripts/install-linux.sh --uninstall  # remove the app, keep settings and mail
 ```
 
-The top of the script lists the packages it needs. What's different from the Mac:
+You'll need [Rust](https://rustup.rs), GTK 3, WebKitGTK 4.1, a keyring and XWayland; the
+top of the script lists the packages. It has been tried on Arch (Omarchy) so far.
+
+What's different from the Mac:
 
 - Shortcuts use **Ctrl** where this page says `⌘`, and **Alt** for `⌥`. A `cmd-`
   key in `keymap.toml` means Ctrl, so the same file works on both.
@@ -242,7 +247,7 @@ older versions move to `~/.config/wax` on first start.
 Wax uses Zed's theme format, so any Zed theme works unchanged. Built in: Wax
 Dark and Wax Light, plus Zed's One, Ayu and Gruvbox families (MIT licensed;
 see `assets/themes/*/LICENSE`). Settings → General picks a light theme, a dark
-theme, and whether to match the Mac, use light or use dark. Drop more themes
+theme, and whether to match the system, use light or use dark. Drop more themes
 into `~/.config/wax/themes/` (themes in `~/.config/zed/themes/` show up too).
 Saving a theme file restyles Wax within two seconds, so you can tune one
 while you look at it.
@@ -346,8 +351,8 @@ mail apps), it tries again after 15 s, 30 s, 1 min and then every 2 min.
 
 Add accounts in **Settings → Accounts**. Gmail and Google Workspace accounts use
 **Sign in with Google**: your browser opens Google's sign-in page and the app never
-sees your password. Tokens are kept in the macOS Keychain (service
-`gpui-mail-google`). Each account has its own sender name, default signatures,
+sees your password. Tokens are kept in the macOS Keychain, or your
+desktop's keyring on Linux (service `gpui-mail-google`). Each account has its own sender name, default signatures,
 From addresses and sender rules, and its own new-mail watcher.
 
 The sidebar keeps **All Inboxes**, **All Sent** and your accounts pinned at the
