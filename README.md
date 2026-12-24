@@ -63,7 +63,7 @@ sandboxed WebAssembly plugin you choose.
 
 ## Install
 
-Wax builds from source on an Apple silicon Mac.
+Wax builds from source on an Apple silicon Mac, or on [Linux](#linux).
 
 ```sh
 git clone https://github.com/tekanic/wax.git && cd wax
@@ -75,6 +75,26 @@ certificate if you have one, builds the plugins, installs `~/Applications/Wax.ap
 and opens it. Run it again to update. You'll need
 [Rust](https://rustup.rs) and a Google OAuth client for sign-in; see
 [Accounts](#accounts).
+
+### Linux
+
+```sh
+scripts/install-linux.sh              # build, install to ~/.local, add to the launcher
+scripts/install-linux.sh --uninstall  # remove the app, keep settings and mail
+```
+
+The top of the script lists the packages it needs. What's different from the Mac:
+
+- Shortcuts use **Ctrl** where this page says `⌘`, and **Alt** for `⌥`. A `cmd-`
+  key in `keymap.toml` means Ctrl, so the same file works on both.
+- Google tokens are kept in the desktop's keyring (through `secret-tool`).
+- The cache, `errors.log` and `google-client.json` are in `~/.local/share/gpui-mail/`.
+- Messages are drawn with WebKitGTK, which can only sit inside an X11 window, so Wax
+  runs through XWayland on a Wayland desktop. On a scaled display, set
+  `GPUI_X11_SCALE_FACTOR` (e.g. `1.5`) if Wax looks small.
+- If `google-client.json` is in that folder when you run the install script, it's
+  built into the app, so **Sign in with Google** works without the file.
+- There's no unread badge on the app's icon.
 
 ## Plugins
 

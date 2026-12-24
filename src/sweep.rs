@@ -455,10 +455,11 @@ impl MailApp {
         let p = self.pending_sweep.last()?;
         let left = p.deadline.saturating_duration_since(std::time::Instant::now()).as_secs() + 1;
         Some(format!(
-            "{} → {} ({} messages) · ⌘Z to undo ({}s)",
+            "{} → {} ({} messages) · {} to undo ({}s)",
             display_name(&p.name, &p.email),
             dest_label(&p.dest),
             p.count,
+            crate::os::keys("⌘Z"),
             left.min(UNDO_SEND_SECS)
         ))
     }

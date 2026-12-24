@@ -50,6 +50,7 @@ mod splash;
 mod spell;
 mod fill;
 mod demo;
+mod os;
 mod window_state;
 mod threads;
 mod child_window;
@@ -129,7 +130,7 @@ fn hint_chip(keys: impl Into<SharedString>, label: impl Into<SharedString>) -> i
                 .border_1()
                 .border_color(pal().border_strong)
                 .text_color(pal().text)
-                .font_family("Menlo")
+                .font_family(crate::os::mono())
                 .child(keys),
         )
         .child(div().text_color(pal().subtle).child(label))
@@ -1054,7 +1055,7 @@ impl MailApp {
                 .gap_1p5()
                 .child(row)
                 .when(text.trim().is_empty(), |d| {
-                    d.child(div().px_1().text_xs().text_color(pal().muted).font_family("Menlo").child(search::HELP))
+                    d.child(div().px_1().text_xs().text_color(pal().muted).font_family(crate::os::mono()).child(search::HELP))
                 }),
         )
     }
@@ -1481,7 +1482,7 @@ impl MailApp {
         let (acct, session) = self.draft_session(&draft, acct);
         let Some(session) = session else {
             self.save_snapshot_for(&draft, cx);
-            self.status = "Offline: the draft stays on this Mac until you reconnect".into();
+            self.status = format!("Offline: the draft stays on this {} until you reconnect", os::DEVICE).into();
             return;
         };
         let draft = self.with_sender(draft, &acct);
@@ -1511,7 +1512,7 @@ impl MailApp {
                 match result {
                     Ok(()) => this.status = "Draft saved to Gmail".into(),
                     Err(err) => {
-                        this.status = format!("Draft kept on this Mac; saving to Gmail failed: {err:#}").into();
+                        this.status = format!("Draft kept on this {}; saving to Gmail failed: {err:#}", os::DEVICE).into();
                         this.status_is_error = true;
                     }
                 }
@@ -1550,7 +1551,7 @@ impl MailApp {
         }
         let (acct, session) = self.draft_session(&draft, self.account.clone());
         let Some(session) = session else {
-            self.status = "Offline: the draft stays on this Mac until you reconnect".into();
+            self.status = format!("Offline: the draft stays on this {} until you reconnect", os::DEVICE).into();
             self.status_is_error = true;
             cx.notify();
             return;
@@ -1600,7 +1601,7 @@ impl MailApp {
                         this.status = format!("Draft saved to Gmail at {}", chrono::Local::now().format("%-I:%M %p")).into();
                     }
                     Err(err) => {
-                        this.status = format!("Could not save the draft to Gmail (it's kept on this Mac): {err:#}").into();
+                        this.status = format!("Could not save the draft to Gmail (it's kept on this {}): {err:#}", os::DEVICE).into();
                         this.status_is_error = true;
                     }
                 }
@@ -1728,7 +1729,7 @@ impl MailApp {
             .justify_center()
             .child(
                 div()
-                    .font_family("Menlo")
+                    .font_family(crate::os::mono())
                     .font_weight(FontWeight::BLACK)
                     .italic()
                     .text_color(color)
@@ -1765,7 +1766,7 @@ impl MailApp {
             .gap_4()
             .child(lamps)
             .when(!caption.is_empty(), |d| {
-                d.child(div().flex_none().text_xs().font_family("Menlo").text_color(pal().muted).child(caption.to_uppercase()))
+                d.child(div().flex_none().text_xs().font_family(crate::os::mono()).text_color(pal().muted).child(caption.to_uppercase()))
             })
             .child(number)
             .child(div().flex_1())
@@ -2007,7 +2008,7 @@ impl MailApp {
                             .flex_none()
                             .gap_2()
                             .child(
-                                action_button("attach", if self.compact() { "Attach" } else { "Attach  ⌘⇧A" }, false)
+                                action_button("attach", if self.compact() { "Attach" } else { os::keys("Attach  ⌘⇧A") }, false)
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_attachments(cx))),
                             )
                             .child(
@@ -2015,11 +2016,11 @@ impl MailApp {
                                     .on_click(cx.listener(|this, _, w, cx| this.discard_compose(&DiscardCompose, w, cx))),
                             )
                             .child(
-                                action_button("save-draft", if self.saving_draft { "Saving…" } else if self.compact() { "Save" } else { "Save  ⌘S" }, false)
+                                action_button("save-draft", if self.saving_draft { "Saving…" } else if self.compact() { "Save" } else { os::keys("Save  ⌘S") }, false)
                                     .on_click(cx.listener(|this, _, w, cx| this.save_draft(&SaveDraft, w, cx))),
                             )
                             .child(
-                                action_button("send", if self.compact() { "Send" } else { "Send  ⌘⏎" }, true)
+                                action_button("send", if self.compact() { "Send" } else { os::keys("Send  ⌘⏎") }, true)
                                     .on_click(cx.listener(|this, _, w, cx| this.send_message(&SendMessage, w, cx))),
                             ),
                     ),
@@ -2048,7 +2049,7 @@ impl MailApp {
                             .text_color(pal().subtle)
                             .cursor_pointer()
                             .hover(|d| d.text_color(pal().text))
-                            .tooltip(|window, cx| Tooltip::new("Add Bcc  ⌘⇧B").build(window, cx))
+                            .tooltip(|window, cx| Tooltip::new(crate::os::keys("Add Bcc  ⌘⇧B")).build(window, cx))
                             .on_click(cx.listener(|this, _, w, cx| this.show_bcc(w, cx)))
                             .child("Bcc"),
                     )
@@ -2069,7 +2070,7 @@ impl MailApp {
                             .text_color(pal().subtle)
                             .cursor_pointer()
                             .hover(|d| d.bg(pal().hover).text_color(pal().text))
-                            .tooltip(|window, cx| Tooltip::new("Remove Bcc  ⌘⇧B").build(window, cx))
+                            .tooltip(|window, cx| Tooltip::new(crate::os::keys("Remove Bcc  ⌘⇧B")).build(window, cx))
                             .on_click(cx.listener(|this, _, w, cx| this.hide_bcc(w, cx)))
                             .child("×"),
                     ),
@@ -2105,7 +2106,7 @@ impl MailApp {
                         .bg(pal().search_bg)
                         .border_color(pal().search_border)
                         .text_color(pal().text)
-                        .when(c.mono, |t| t.font_family("Menlo")),
+                        .when(c.mono, |t| t.font_family(crate::os::mono())),
                 )
                 .into_any_element()
             })
@@ -3186,7 +3187,7 @@ impl MailApp {
             .when(self.compact(), |d| d.justify_center().px_0().w_full().tooltip(|window, cx| Tooltip::new("Sweep  g w").build(window, cx)))
             .child(svg().path("icons/wand-sparkles.svg").size(px(16.)).flex_none().text_color(pal().accent))
             .when(!self.compact(), |d| {
-                d.child(div().flex_1().child("Sweep")).child(div().flex_none().text_xs().font_family("Menlo").text_color(pal().muted).child("g w"))
+                d.child(div().flex_1().child("Sweep")).child(div().flex_none().text_xs().font_family(crate::os::mono()).text_color(pal().muted).child("g w"))
             });
         div()
             .w(px(self.sidebar_w()))
@@ -3223,7 +3224,7 @@ impl MailApp {
                             .border_color(if self.settings_view.is_some() { pal().accent } else { pal().border })
                             .text_color(pal().subtle)
                             .hover(|d| d.bg(pal().hover).text_color(pal().text))
-                            .tooltip(|window, cx| Tooltip::new("Settings  ⌘,").build(window, cx))
+                            .tooltip(|window, cx| Tooltip::new(crate::os::keys("Settings  ⌘,")).build(window, cx))
                             .on_click(cx.listener(|this, _, w, cx| this.open_settings(settings::Pane::Writing, w, cx)))
                             .child(svg().path("icons/sliders-horizontal.svg").size(px(16.)).text_color(pal().subtle)),
                     ),
@@ -3237,7 +3238,7 @@ impl MailApp {
             Vec::new()
         } else if mode == Mode::List {
             let mut h = self.list_hints();
-            h.push(("⌘/".into(), "hide hints".into()));
+            h.push((os::keys("⌘/").into(), "hide hints".into()));
             h
         } else {
             cx.global::<Shortcuts>()
@@ -3253,7 +3254,7 @@ impl MailApp {
                 div()
                     .truncate()
                     .text_color(pal().accent)
-                    .child(format!("Sending in {}s · ⌘Z to undo", left.min(UNDO_SEND_SECS)))
+                    .child(format!("Sending in {}s · {} to undo", left.min(UNDO_SEND_SECS), os::keys("⌘Z")))
             }
             None if self.sweep_status().is_some() => div()
                 .truncate()
@@ -3268,8 +3269,9 @@ impl MailApp {
                         .truncate()
                         .text_color(pal().accent)
                         .child(format!(
-                            "{verb} {n} message{} · ⌘Z to undo ({}s)",
+                            "{verb} {n} message{} · {} to undo ({}s)",
                             if n == 1 { "" } else { "s" },
+                            os::keys("⌘Z"),
                             left.min(UNDO_SEND_SECS)
                         ))
                 }
@@ -4021,8 +4023,14 @@ impl MailApp {
     }
 
     fn with_actions(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        // On Linux a text box with a selection of its own goes first: the
+        // message still holds the X11 selection made before that one.
+        let d = if cfg!(target_os = "macos") {
+            d.capture_action(cx.listener(Self::copy_from_message))
+        } else {
+            d.on_action(cx.listener(Self::copy_from_message))
+        };
         d
-            .capture_action(cx.listener(Self::copy_from_message))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::focus_search))
@@ -4212,6 +4220,7 @@ impl Render for MailApp {
 }
 
 fn main() {
+    os::prepare();
     // Settings moved to ~/.config/wax; bring old ones along before anything reads them.
     match files::migrate_config() {
         Ok(moved) if !moved.is_empty() => {
@@ -4491,8 +4500,12 @@ fn main() {
         }
         return;
     }
+    if os::already_running() {
+        return;
+    }
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx: &mut App| {
         gpui_kit::init(cx);
+        os::start(cx);
         // Dark component theme so inputs match the app.
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
         // Bindings gpui-kit registered for its own widgets; kept when ours reload.
@@ -4518,6 +4531,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(window_state::restore(cx)),
             window_min_size: Some(size(px(720.), px(480.))),
+            app_id: Some("dev.gpui-mail".into()),
             titlebar: Some(TitlebarOptions {
                 title: Some("Wax".into()),
                 ..Default::default()

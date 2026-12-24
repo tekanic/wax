@@ -153,7 +153,7 @@ impl MailApp {
             h.push(("s", "star".into()));
             h.push(("u", "read/unread".into()));
             h.push(("x", "select".into()));
-            h.push(("⌘A", "select all".into()));
+            h.push((crate::os::keys("⌘A"), "select all".into()));
             h.push(("esc", "clear selection".into()));
         } else if f == Folder::Drafts {
             h.push(("⏎", "open draft".into()));
@@ -591,7 +591,7 @@ impl MailApp {
                         .child(
                             div()
                                 .text_xs()
-                                .font_family("Menlo")
+                                .font_family(crate::os::mono())
                                 .text_color(if hovered { pal().on_accent } else { pal().muted })
                                 .child(*keys),
                         )

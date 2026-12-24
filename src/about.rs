@@ -104,7 +104,7 @@ fn open_settings_file() {
     if !path.exists() {
         crate::settings::Settings::load().save().ok();
     }
-    std::process::Command::new("open").arg("-t").arg(&path).spawn().ok();
+    crate::os::edit(&path).ok();
 }
 
 fn show_plugins(cx: &mut App) {
@@ -132,6 +132,7 @@ pub fn open(cx: &mut App) {
         None => Bounds::centered(None, size, cx),
     };
     let options = WindowOptions {
+        app_id: Some("dev.gpui-mail".into()),
         display_id: over.and_then(|(_, d)| d),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("About Wax".into()), appears_transparent: true, ..Default::default() }),

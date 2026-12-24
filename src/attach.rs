@@ -20,7 +20,9 @@ pub const MAX_TOTAL_BYTES: u64 = 25 * 1024 * 1024 * 3 / 4;
 const RUNNABLE: &[&str] = &[
     "app", "command", "sh", "bash", "zsh", "pkg", "mpkg", "dmg", "exe", "bat", "cmd", "js", "jar", "scpt",
     "applescript", "workflow", "terminal", "tool", "py", "rb", "pl", "action", "osax", "prefpane", "webloc",
-    "fileloc", "inetloc", "mobileconfig", "scptd", "shortcut", "url",
+    "fileloc", "inetloc", "mobileconfig", "scptd", "shortcut", "url", "desktop", "appimage", "run", "bin", "deb", "rpm",
+    "flatpak", "flatpakref", "snap", "msi", "lnk", "ps1", "csh", "ksh", "fish", "com", "scr", "pif", "vbs", "hta", "msc",
+    "jnlp",
 ];
 
 fn is_runnable(name: &str) -> bool {
@@ -28,6 +30,18 @@ fn is_runnable(name: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| RUNNABLE.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Linux desktops may pick the app by what's in the file, not its name, so
+/// "invoice.pdf" could still be a program.
+fn holds_program(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(4096)];
+    let has = |what: &[u8]| start.windows(what.len()).any(|w| w == what);
+    start.starts_with(b"MZ")
+        || start.starts_with(b"\x7fELF")
+        || start.starts_with(b"#!")
+        || has(b"[Desktop Entry]")
+        || (start.starts_with(b"PK") && has(b"META-INF/MANIFEST.MF"))
 }
 
 /// A file name with no path tricks in it.
@@ -64,8 +78,10 @@ pub fn write_received(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<Pa
         }
     };
     std::io::Write::write_all(&mut file, bytes)?;
-    let stamp = format!("0081;{:x};Wax;", chrono::Utc::now().timestamp());
-    std::process::Command::new("xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&path).output().ok();
+    if cfg!(target_os = "macos") {
+        let stamp = format!("0081;{:x};Wax;", chrono::Utc::now().timestamp());
+        std::process::Command::new("xattr").args(["-w", "com.apple.quarantine", &stamp]).arg(&path).output().ok();
+    }
     Ok(path)
 }
 
@@ -74,7 +90,7 @@ fn downloads() -> PathBuf {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    std::env::temp_dir().join("gpui-mail").join(tag)
+    crate::os::temp_dir().join("gpui-mail").join(tag)
 }
 
 /// MIME type from a file name, for sending.
@@ -177,11 +193,12 @@ impl MailApp {
                     let (name, bytes) = session.locked().attachment(&mailbox, &id, index)?;
                     let dir = if open { temp_dir(&format!("{mailbox}-{id}").replace('/', "_")) } else { downloads() };
                     let path = write_received(&dir, &name, &bytes)?;
-                    let runnable = path.file_name().and_then(|n| n.to_str()).is_none_or(is_runnable);
+                    let runnable = path.file_name().and_then(|n| n.to_str()).is_none_or(is_runnable)
+                        || (cfg!(not(target_os = "macos")) && holds_program(&bytes));
                     if open && !runnable {
-                        std::process::Command::new("open").arg(&path).spawn()?;
+                        crate::os::open(&path)?;
                     } else {
-                        std::process::Command::new("open").arg("-R").arg(&path).spawn()?;
+                        crate::os::reveal(&path)?;
                     }
                     anyhow::Ok((path, runnable))
                 })
@@ -189,7 +206,7 @@ impl MailApp {
             this.update(cx, |this, cx| {
                 match result {
                     Ok((path, true)) => {
-                        this.status = format!("{} could run a program, so it's shown in Finder instead of opened", path.display()).into();
+                        this.status = format!("{} could run a program, so it's shown in {} instead of opened", path.display(), crate::os::FILES_APP).into();
                         this.status_is_error = true;
                     }
                     Ok((path, false)) if !open => {
@@ -386,7 +403,19 @@ impl MailApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_runnable, safe_name, unique_path};
+    use super::{holds_program, is_runnable, safe_name, unique_path};
+
+    #[test]
+    fn programs_are_known_by_their_content() {
+        assert!(holds_program(b"MZ\x90\x00"));
+        assert!(holds_program(b"\x7fELF\x02"));
+        assert!(holds_program(b"#!/bin/sh\n"));
+        assert!(holds_program(b"# note\n[Desktop Entry]\nExec=x"));
+        assert!(holds_program(b"PK\x03\x04....META-INF/MANIFEST.MF"));
+        assert!(!holds_program(b"%PDF-1.7"));
+        assert!(!holds_program(b"PK\x03\x04....[Content_Types].xml"));
+        assert!(!holds_program(b""));
+    }
 
     #[test]
     fn names_are_safe() {

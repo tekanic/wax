@@ -46,6 +46,12 @@ pub struct HtmlView {
     links: Arc<AtomicBool>,
 }
 
+impl Drop for HtmlView {
+    fn drop(&mut self) {
+        self.set_shown(false);
+    }
+}
+
 impl HtmlView {
     pub fn new() -> Self {
         Self {
@@ -64,6 +70,10 @@ impl HtmlView {
         let (nav, popup) = (self.links.clone(), self.links.clone());
         match &self.webview {
             None => {
+                #[cfg(not(target_os = "macos"))]
+                if parent(window).0.window == 0 || !gtk::is_initialized() {
+                    return;
+                }
                 let built = WebViewBuilder::new()
                     .with_html(prepare(html, allow_images, links))
                     .with_bounds(rect(0., 0., 1., 1.))
@@ -84,13 +94,15 @@ impl HtmlView {
                         }
                         NewWindowResponse::Deny
                     })
-                    .build_as_child(window);
+                    .build_as_child(&parent(window));
                 match built {
                     Ok(webview) => {
+                        #[cfg(not(target_os = "macos"))]
+                        pass_keys_on(&webview);
                         self.webview = Some(Rc::new(webview));
                         self.loaded = Some(key);
                         self.last_bounds.set(None);
-                        self.visible = true;
+                        self.set_shown(true);
                     }
                     Err(err) => eprintln!("could not create HTML view: {err}"),
                 }
@@ -102,12 +114,13 @@ impl HtmlView {
                 }
                 if !self.visible {
                     webview.set_visible(true).ok();
-                    self.visible = true;
+                    self.set_shown(true);
                 }
             }
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn copy_selection(&self) -> bool {
         use objc2::runtime::AnyObject;
         use objc2::{msg_send, sel};
@@ -131,11 +144,39 @@ impl HtmlView {
         true
     }
 
+    /// The message's own selection holds the X11 primary selection from the
+    /// moment you make it until you select something elsewhere.
+    #[cfg(not(target_os = "macos"))]
+    pub fn copy_selection(&self) -> bool {
+        use gtk::gdk::ffi::{gdk_atom_intern_static_string, gdk_selection_owner_get};
+        use webkit2gtk::WebViewExt;
+        use wry::WebViewExtUnix;
+        let Some(webview) = self.webview.as_ref().filter(|_| self.visible) else { return false };
+        let ours = unsafe { !gdk_selection_owner_get(gdk_atom_intern_static_string(c"PRIMARY".as_ptr())).is_null() };
+        if ours {
+            webview.webview().execute_editing_command("Copy");
+        }
+        ours
+    }
+
+    /// Track whether the view is on screen.
+    fn set_shown(&mut self, visible: bool) {
+        #[cfg(not(target_os = "macos"))]
+        if visible != self.visible {
+            if visible {
+                crate::os::WEB_VIEWS.fetch_add(1, Ordering::Relaxed);
+            } else {
+                crate::os::WEB_VIEWS.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.visible = visible;
+    }
+
     pub fn hide(&mut self) {
         if let (Some(webview), true) = (&self.webview, self.visible) {
             webview.set_visible(false).ok();
             webview.focus_parent().ok();
-            self.visible = false;
+            self.set_shown(false);
         }
     }
 
@@ -145,18 +186,34 @@ impl HtmlView {
         let last = self.last_bounds.clone();
         canvas(
             |_, _, _| (),
-            move |bounds, _, _, _| {
+            move |bounds, _, window, cx| {
                 let Some(webview) = &webview else { return };
                 if last.get() != Some(bounds) {
                     last.set(Some(bounds));
                     webview
-                        .set_bounds(rect(
+                        .set_bounds(placed(window, 
                             f32::from(bounds.origin.x) as f64,
                             f32::from(bounds.origin.y) as f64,
                             f32::from(bounds.size.width) as f64,
                             f32::from(bounds.size.height) as f64,
                         ))
                         .ok();
+                    #[cfg(target_os = "macos")]
+                    let _ = &cx;
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        webview.zoom(window.scale_factor() as f64).ok();
+                        // X11 leaves a hole where the view was until gpui draws
+                        // again, so draw once GTK has moved it.
+                        window
+                            .spawn(cx, async move |cx| {
+                                for wait in [60, 250] {
+                                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                                    cx.update(|window, _| window.refresh()).ok();
+                                }
+                            })
+                            .detach();
+                    }
                 }
             },
         )
@@ -169,6 +226,62 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(w.max(1.), h.max(1.)).into(),
     }
+}
+
+/// X11 gives a key to the window under the pointer when it's inside the
+/// focused one, so Wax's shortcuts would stop whenever the pointer rests on
+/// a message. The view's windows don't ask for keys, so they go to gpui.
+#[cfg(not(target_os = "macos"))]
+fn pass_keys_on(webview: &WebView) {
+    use gtk::gdk::EventMask;
+    use gtk::prelude::WidgetExt;
+    use wry::WebViewExtUnix;
+    // GTK doesn't list the view's window among the outer one's children.
+    let view = webview.webview();
+    for w in [view.toplevel().and_then(|t| t.window()), view.window()].into_iter().flatten() {
+        w.set_events(w.events() & !(EventMask::KEY_PRESS_MASK | EventMask::KEY_RELEASE_MASK));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn placed(_: &Window, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    rect(x, y, w, h)
+}
+
+/// GTK runs unscaled (see os.rs), so the view is placed in real pixels.
+#[cfg(not(target_os = "macos"))]
+fn placed(window: &Window, x: f64, y: f64, w: f64, h: f64) -> Rect {
+    let s = window.scale_factor() as f64;
+    rect(x * s, y * s, w * s, h * s)
+}
+
+#[cfg(target_os = "macos")]
+fn parent(window: &Window) -> &Window {
+    window
+}
+
+/// gpui hands out its X11 window as an XCB handle; wry wants the same
+/// window's id as an Xlib one.
+#[cfg(not(target_os = "macos"))]
+struct XlibParent(wry::raw_window_handle::XlibWindowHandle);
+
+#[cfg(not(target_os = "macos"))]
+impl wry::raw_window_handle::HasWindowHandle for XlibParent {
+    fn window_handle(&self) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        // Valid while gpui's window is, which the view lives inside.
+        Ok(unsafe { wry::raw_window_handle::WindowHandle::borrow_raw(self.0.into()) })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parent(window: &Window) -> XlibParent {
+    use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle, XlibWindowHandle};
+    let id = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get() as _,
+        Ok(RawWindowHandle::Xlib(h)) => h.window,
+        _ => 0,
+    };
+    XlibParent(XlibWindowHandle::new(id))
 }
 
 /// True when the HTML references remote images that the strict policy blocks.
@@ -282,7 +395,7 @@ fn stays_in_view(url: &str) -> bool {
 fn open_external(url: &str) {
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
-        std::process::Command::new("/usr/bin/open").arg(url).spawn().ok();
+        crate::os::open(url).ok();
     }
 }
 

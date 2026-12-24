@@ -443,7 +443,7 @@ impl MailApp {
                 div()
                     .flex_1()
                     .min_h(px(160.))
-                    .child(Textarea::new(&e.body).h_full().font_family("Menlo").bg(pal().search_bg).border_color(pal().search_border).text_color(pal().text)),
+                    .child(Textarea::new(&e.body).h_full().font_family(crate::os::mono()).bg(pal().search_bg).border_color(pal().search_border).text_color(pal().text)),
             )
             .child(
                 div()
@@ -524,7 +524,7 @@ impl MailApp {
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().min_w_0().truncate().text_sm().text_color(pal().text).child(b.name.clone()))
-                            .children(b.shortcut.clone().map(|k| div().text_xs().font_family("Menlo").text_color(pal().muted).child(k)))
+                            .children(b.shortcut.clone().map(|k| div().text_xs().font_family(crate::os::mono()).text_color(pal().muted).child(k)))
                             .child(
                                 div()
                                     .id(("block-edit", i))
@@ -544,7 +544,7 @@ impl MailApp {
                                     .child(svg().path("icons/file-pen.svg").size(px(13.)).text_color(pal().subtle)),
                             ),
                     )
-                    .child(div().text_xs().truncate().font_family("Menlo").text_color(pal().muted).child(first_line)),
+                    .child(div().text_xs().truncate().font_family(crate::os::mono()).text_color(pal().muted).child(first_line)),
             );
         }
         if let Some(e) = &self.block_editor {
@@ -602,7 +602,7 @@ impl MailApp {
                                     .child(svg().path("icons/chevron-left.svg").size(px(16.)).text_color(pal().subtle)),
                             ),
                     )
-                    .child(div().text_xs().text_color(pal().muted).child("Drag into the message, or click to add at the cursor. Select text and press \u{2318}\u{21e7}K to make a block of it.")),
+                    .child(div().text_xs().text_color(pal().muted).child(crate::os::keys("Drag into the message, or click to add at the cursor. Select text and press \u{2318}\u{21e7}K to make a block of it."))),
             )
             .child(list)
             .child(
@@ -623,12 +623,12 @@ impl MailApp {
                     .cursor_pointer()
                     .hover(|d| d.underline())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        std::process::Command::new("open").arg(folder()).spawn().ok();
+                        crate::os::open(folder()).ok();
                         this.status = "Blocks are Markdown files; changes show up next time you write".into();
                         this.status_is_error = false;
                         cx.notify();
                     }))
-                    .child("Edit blocks in Finder…"),
+                    .child(format!("Edit blocks in {}…", crate::os::FILES_APP)),
             )
     }
 }

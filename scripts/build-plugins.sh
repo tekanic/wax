@@ -22,7 +22,9 @@ for name in $names; do
   cp "$wasm" "$dest/$name/plugin.wasm"
   # Grants hold for one plugin.wasm. This build is yours, so keep them.
   if [ -f "$dest/$name/grants.toml" ]; then
-    hash=$(shasum -a 256 "$dest/$name/plugin.wasm" | cut -d' ' -f1)
+    if command -v shasum >/dev/null; then sum="shasum -a 256"; else sum=sha256sum; fi
+    hash=$($sum "$dest/$name/plugin.wasm" | cut -d' ' -f1)
+    [ -n "$hash" ] || { echo "could not hash $dest/$name/plugin.wasm" >&2; exit 1; }
     sed "s/^plugin = .*/plugin = \"$hash\"/" "$dest/$name/grants.toml" > "$dest/$name/grants.toml.new"
     mv "$dest/$name/grants.toml.new" "$dest/$name/grants.toml"
   fi

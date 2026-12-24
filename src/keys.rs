@@ -266,14 +266,14 @@ impl Builder {
         let name = action_name(&action);
         self.defs.push(Def { keys: keystrokes, action: Box::new(action), mode });
         if let Some((keys, label)) = hint {
-            self.hints.push(Hint { mode, keys: keys.into(), label, action: Some(name) });
+            self.hints.push(Hint { mode, keys: crate::os::keys_text(keys), label, action: Some(name) });
         }
         self
     }
 
     /// A hint with no binding of its own (e.g. a prefix key).
     fn hint(&mut self, mode: Mode, keys: &'static str, label: &'static str) -> &mut Self {
-        self.hints.push(Hint { mode, keys: keys.into(), label, action: None });
+        self.hints.push(Hint { mode, keys: crate::os::keys_text(keys), label, action: None });
         self
     }
 }
@@ -324,7 +324,7 @@ fn pretty(keys: &str) -> String {
 }
 
 fn normalize(keys: &str) -> String {
-    keys.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    crate::os::keystrokes(&keys.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
 }
 
 /// Split a keymap line into keys and action at the `=` after the keys. A
@@ -387,7 +387,7 @@ fn default_file(defs: &[Def]) -> String {
         }
         out.push_str(&format!("\n# {}\n[{}]\n", mode.about(), mode.section()));
         for d in here {
-            out.push_str(&format!("# \"{}\" = \"{}\"\n", d.keys, action_name(d.action.as_ref())));
+            out.push_str(&format!("# \"{}\" = \"{}\"\n", crate::os::keystrokes(d.keys), action_name(d.action.as_ref())));
         }
     }
     out
@@ -421,7 +421,7 @@ fn build(defs: Vec<Def>, mut hints: Vec<Hint>, user_text: &str) -> Shortcuts {
     for d in &defs {
         let replaced = user.iter().any(|(m, k, _)| *m == d.mode && *k == normalize(d.keys));
         if !replaced {
-            entries.push((d.keys.to_string(), d.action.boxed_clone(), d.mode));
+            entries.push((crate::os::keystrokes(d.keys), d.action.boxed_clone(), d.mode));
         }
     }
     let mut added: Vec<(Mode, String, String)> = Vec::new();
@@ -444,7 +444,7 @@ fn build(defs: Vec<Def>, mut hints: Vec<Hint>, user_text: &str) -> Shortcuts {
     hints.retain_mut(|h| {
         let Some(action) = h.action.clone() else { return true };
         if let Some((_, keys, _)) = added.iter().find(|(m, _, a)| *m == h.mode && *a == action) {
-            h.keys = pretty(keys);
+            h.keys = crate::os::keys_text(&pretty(keys));
             return true;
         }
         bound(h.mode, &action, &defs) && entries.iter().any(|(_, a, m)| *m == h.mode && action_name(a.as_ref()) == action)
@@ -476,6 +476,8 @@ fn defaults() -> (Vec<Def>, Vec<Hint>) {
         .bind("cmd-a", MarkAll, List, None)
         .bind("e", Archive, List, Some(("e", "archive")))
         .bind("shift-3", Delete, List, Some(("⌫", "delete")))
+        // Some keyboards report the character typed, not Shift and the digit.
+        .bind("#", Delete, List, None)
         .bind("backspace", Delete, List, None)
         .bind("delete", Delete, List, None)
         .bind("s", ToggleStar, List, None)
@@ -483,6 +485,7 @@ fn defaults() -> (Vec<Def>, Vec<Hint>) {
         .bind("b", SenderKey, List, None)
         .bind("shift-r", SenderToReading, List, None)
         .bind("shift-1", ReportSpam, List, None)
+        .bind("!", ReportSpam, List, None)
         .bind("shift-c", SenderToRecords, List, None)
         .bind("l", OpenLabels, List, Some(("l", "label")))
         .hint(List, "g", "go to…")
@@ -519,6 +522,8 @@ fn defaults() -> (Vec<Def>, Vec<Hint>) {
         .bind("cmd-e", FormatCode, Writing, None)
         .bind("cmd-shift-8", FormatBullets, Writing, Some(("⌘⇧8", "list")))
         .bind("cmd-shift-7", FormatNumbers, Writing, None)
+        .bind("cmd-*", FormatBullets, Writing, None)
+        .bind("cmd-&", FormatNumbers, Writing, None)
         .bind("cmd-'", FormatQuote, Writing, None)
         .bind("cmd-shift-p", TogglePreview, Writing, Some(("⌘⇧P", "preview")))
         .bind("cmd-shift-s", CycleSignature, Writing, Some(("⌘⇧S", "signature")))
@@ -580,7 +585,7 @@ mod tests {
         assert_eq!(errors.len(), 2);
         let (user, errors) = parse_user("[list]\n\"cmd-=\" = \"archive\"\n\"=\"=\"none\"\n");
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(user, vec![(Mode::List, "cmd-=".into(), "archive".into()), (Mode::List, "=".into(), "none".into())]);
+        assert_eq!(user, vec![(Mode::List, crate::os::keystrokes("cmd-="), "archive".into()), (Mode::List, "=".into(), "none".into())]);
     }
 }
 

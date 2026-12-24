@@ -76,51 +76,27 @@ pub fn import_client(path: &Path) -> Result<()> {
     parse_client(&text)?;
     std::fs::create_dir_all(crate::files::data_dir())?;
     std::fs::write(client_file(), text)?;
+    std::fs::set_permissions(client_file(), std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     Ok(())
 }
 
 // ----- Keychain ----------------------------------------------------------------
 
-/// Stored through `security -i` so the token never appears in a process list.
 fn keychain_set(account: &str, secret: &str) -> Result<()> {
-    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let mut child = std::process::Command::new("security")
-        .arg("-i")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    writeln!(
-        child.stdin.take().unwrap(),
-        "add-generic-password -U -s \"{}\" -a \"{}\" -l \"gpui-mail (Google)\" -w \"{}\"",
-        KEYCHAIN_SERVICE,
-        esc(account),
-        esc(secret)
-    )?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!("Keychain: {}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(())
+    crate::os::secret_set(KEYCHAIN_SERVICE, account, "gpui-mail (Google)", secret)
 }
 
 fn keychain_get(account: &str) -> Option<String> {
-    let out = std::process::Command::new("security")
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"])
-        .output()
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    crate::os::secret_get(KEYCHAIN_SERVICE, account)
 }
 
 fn keychain_delete(account: &str) {
-    std::process::Command::new("security")
-        .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account])
-        .output()
-        .ok();
+    crate::os::secret_delete(KEYCHAIN_SERVICE, account)
 }
 
+/// A keyring that can't be read right now isn't a sign-out.
 pub fn is_signed_in(email: &str) -> bool {
-    keychain_get(email).is_some()
+    crate::os::secret_lookup(KEYCHAIN_SERVICE, email).map_or(true, |s| s.is_some())
 }
 
 fn signed_out_set() -> &'static Mutex<HashSet<String>> {
@@ -218,7 +194,7 @@ pub fn access_token(email: &str) -> Result<String> {
         return Ok(t);
     }
     let client = load_client().ok_or_else(|| anyhow!("Google sign-in isn't set up: choose the client file in Settings → Accounts"))?;
-    let Some(refresh) = keychain_get(&key) else {
+    let Some(refresh) = crate::os::secret_lookup(KEYCHAIN_SERVICE, &key)? else {
         mark_signed_out(&key);
         return Err(anyhow!("{email} isn't signed in: Settings → Accounts → Sign in with Google"));
     };
@@ -328,7 +304,7 @@ pub fn sign_in(hint: Option<&str>, cancel: Arc<AtomicBool>) -> Result<SignedIn> 
     let verifier = random_b64(48);
     let state = random_b64(16);
     let url = auth_url(&client.id, &redirect, &pkce_challenge(&verifier), &state, hint);
-    std::process::Command::new("open").arg(&url).spawn()?;
+    crate::os::open(&url)?;
 
     let deadline = Instant::now() + SIGN_IN_TIMEOUT;
     let (mut stream, params) = loop {

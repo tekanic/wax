@@ -264,7 +264,7 @@ impl MailApp {
                 .text_xs()
                 .child(div().text_color(pal().muted).child(format!("Filling \u{201c}{}\u{201d}", f.block)))
                 .child(div().px_2().py_0p5().rounded_md().bg(pal().accent).text_color(pal().on_accent).child(format!("{pos} of {} \u{00b7} {here}", distinct.len())))
-                .child(div().text_color(pal().muted).font_family("Menlo").child("tab next \u{00b7} \u{21e7}tab back")),
+                .child(div().text_color(pal().muted).font_family(crate::os::mono()).child(crate::os::keys("tab next \u{00b7} \u{21e7}tab back"))),
         )
     }
 }
