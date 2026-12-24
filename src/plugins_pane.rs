@@ -108,7 +108,7 @@ impl MailApp {
             let folder = folder.clone();
             choice("plugins-folder", "Show folder", false).on_click(cx.listener(move |_, _, _, _| {
                 std::fs::create_dir_all(&folder).ok();
-                std::process::Command::new("open").arg(&folder).spawn().ok();
+                crate::os::open(&folder).ok();
             }))
         };
         let mut list = div().max_w(px(760.)).flex().flex_col().child(setting_row(
@@ -145,7 +145,7 @@ impl MailApp {
                     if !config.exists() {
                         std::fs::write(&config, "# Settings for this plugin.\n").ok();
                     }
-                    std::process::Command::new("open").arg("-t").arg(&config).spawn().ok();
+                    crate::os::edit(&config).ok();
                 })))
                 .child(choice(SharedString::from(format!("plug-on-{id}")), "On", enabled).on_click(cx.listener(move |this, _, _, cx| this.set_plugin_enabled(&on_id, true, cx))))
                 .child(choice(SharedString::from(format!("plug-off-{id}")), "Off", !enabled).on_click(cx.listener(move |this, _, _, cx| this.set_plugin_enabled(&off_id, false, cx))));

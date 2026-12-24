@@ -34,15 +34,15 @@ impl Format {
 
     fn keys(self) -> &'static str {
         match self {
-            Format::Bold => "⌘B",
-            Format::Italic => "⌘I",
-            Format::Strike => "⌘⇧X",
-            Format::Link => "⌘K",
-            Format::Code => "⌘E",
-            Format::Bullets => "⌘⇧8",
-            Format::Numbers => "⌘⇧7",
-            Format::Quote => "⌘'",
-            Format::Table => "⌥⌘T  ·  paste from a spreadsheet, tab between cells",
+            Format::Bold => crate::os::keys("⌘B"),
+            Format::Italic => crate::os::keys("⌘I"),
+            Format::Strike => crate::os::keys("⌘⇧X"),
+            Format::Link => crate::os::keys("⌘K"),
+            Format::Code => crate::os::keys("⌘E"),
+            Format::Bullets => crate::os::keys("⌘⇧8"),
+            Format::Numbers => crate::os::keys("⌘⇧7"),
+            Format::Quote => crate::os::keys("⌘'"),
+            Format::Table => crate::os::keys("⌥⌘T  ·  paste from a spreadsheet, tab between cells"),
         }
     }
 }
@@ -273,11 +273,11 @@ impl MailApp {
                     .items_center()
                     .rounded_md()
                     .text_xs()
-                    .font_family(if mono { "Menlo" } else { "Helvetica" })
+                    .font_family(if mono { crate::os::mono() } else { crate::os::sans() })
                     .cursor_pointer()
                     .text_color(pal().subtle)
                     .hover(|d| d.bg(pal().popover_hover).text_color(pal().text))
-                    .tooltip(|window, cx| Tooltip::new("Font for this message  ⌘⇧M").build(window, cx))
+                    .tooltip(|window, cx| Tooltip::new(crate::os::keys("Font for this message  ⌘⇧M")).build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_mono(cx)))
                     .child(if mono { "Monospaced" } else { "Proportional" }),
             )
@@ -295,7 +295,7 @@ impl MailApp {
                     .cursor_pointer()
                     .when(preview, |d| d.bg(pal().accent).text_color(pal().on_accent))
                     .when(!preview, |d| d.text_color(pal().subtle).hover(|d| d.bg(pal().popover_hover).text_color(pal().text)))
-                    .tooltip(|window, cx| Tooltip::new("⌘⇧P").build(window, cx))
+                    .tooltip(|window, cx| Tooltip::new(crate::os::keys("⌘⇧P")).build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
                     .child(if preview { "Edit" } else { "Preview" }),
             )
@@ -427,7 +427,7 @@ impl MailApp {
                     .child(div().text_xs().text_color(pal().muted).child("Signature"))
                     .child(pills)
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(pal().muted).font_family("Menlo").child("⌘⇧S")),
+                    .child(div().text_xs().text_color(pal().muted).font_family(crate::os::mono()).child(crate::os::keys("⌘⇧S"))),
             )
             .children(card.map(|card| div().px_4().py_3().rounded_md().bg(rgb(0xffffff)).child(card)))
     }

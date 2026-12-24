@@ -98,6 +98,7 @@ pub fn open(app: WeakEntity<MailApp>, kind: ChildKind, title: String, cx: &mut A
         display_id: over.and_then(|(_, d, _)| d),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(kind.min_size()),
+        app_id: Some("dev.gpui-mail".into()),
         titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
         ..Default::default()
     };

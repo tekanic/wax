@@ -308,7 +308,7 @@ fn reader_button(id: &'static str, icon: &'static str, label: &'static str, key:
         .hover(|d| d.bg(pal().hover))
         .child(svg().path(icon).size(px(14.)).flex_none().text_color(pal().subtle))
         .child(label)
-        .when(!compact, |d| d.child(div().text_xs().font_family("Menlo").text_color(pal().muted).child(key)))
+        .when(!compact, |d| d.child(div().text_xs().font_family(crate::os::mono()).text_color(pal().muted).child(key)))
 }
 
 impl MailApp {

@@ -2809,6 +2809,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "gpui-kit",
+ "gtk",
  "html2text",
  "io-email",
  "io-smtp",
@@ -2828,7 +2829,9 @@ dependencies = [
  "url",
  "wasmtime",
  "wasmtime-wasi",
+ "webkit2gtk",
  "wry",
+ "x11-dl",
 ]
 
 [[package]]

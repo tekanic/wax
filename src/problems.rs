@@ -81,7 +81,7 @@ impl MailApp {
                 if !p.exists() {
                     std::fs::write(&p, "").ok();
                 }
-                std::process::Command::new("open").arg("-R").arg(p).spawn().ok();
+                crate::os::reveal(&p).ok();
             })))
             .child(
                 action_button("prob-clear", if armed { "Click again to clear" } else { "Clear" }, false)

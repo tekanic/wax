@@ -755,7 +755,7 @@ impl MailApp {
             .gap_1p5()
             .child(
                 choice("font-mono", "Monospaced", s.mono)
-                    .font_family("Menlo")
+                    .font_family(crate::os::mono())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.mono = true;
                         this.save_settings(cx)
@@ -785,10 +785,10 @@ impl MailApp {
             .flex()
             .gap_1p5()
             .child(choice("open-config", "Show folder", false).on_click(cx.listener(|_, _, _, _| {
-                std::process::Command::new("open").arg(crate::files::config_dir()).spawn().ok();
+                crate::os::open(crate::files::config_dir()).ok();
             })))
             .child(choice("open-keymap", "Edit shortcuts", false).on_click(cx.listener(|_, _, _, _| {
-                std::process::Command::new("open").arg("-t").arg(crate::keys::keymap_file()).spawn().ok();
+                crate::os::edit(&crate::keys::keymap_file()).ok();
             })));
         let mode = |id: &'static str, label: &'static str, m: crate::theme::Mode| {
             choice(id, label, s.theme_mode == m).on_click(cx.listener(move |this, _, _, cx| {
@@ -799,7 +799,7 @@ impl MailApp {
         let theme_mode = div()
             .flex()
             .gap_1p5()
-            .child(mode("theme-system", "Match the Mac", crate::theme::Mode::System))
+            .child(mode("theme-system", if cfg!(target_os = "macos") { "Match the Mac" } else { "Match the system" }, crate::theme::Mode::System))
             .child(mode("theme-light", "Light", crate::theme::Mode::Light))
             .child(mode("theme-dark", "Dark", crate::theme::Mode::Dark));
         let picker = |dark: bool, current: &str| {
@@ -824,7 +824,7 @@ impl MailApp {
         let theme_files = div().flex().gap_1p5().child(choice("open-themes", "Show folder", false).on_click(cx.listener(|_, _, _, _| {
             let dir = crate::files::config_dir().join("themes");
             std::fs::create_dir_all(&dir).ok();
-            std::process::Command::new("open").arg(dir).spawn().ok();
+            crate::os::open(dir).ok();
         })));
         let at_login = crate::login::enabled();
         let login = div()
@@ -843,7 +843,7 @@ impl MailApp {
                     .max_w(px(760.))
                     .flex()
                     .flex_col()
-                    .child(setting_row("Appearance", "Match the Mac switches between your light and dark themes with the system.", theme_mode))
+                    .child(setting_row("Appearance", "Matching switches between your light and dark themes with the system.", theme_mode))
                     .child(setting_row("Light theme", "Used in light mode.", light_themes))
                     .child(setting_row("Dark theme", "Used in dark mode.", dark_themes))
                     .child(setting_row(
@@ -858,7 +858,7 @@ impl MailApp {
                         "Conversations shows one row per thread, newest first; archive, delete, read and labels act on the whole thread. Messages shows every message on its own row.",
                         threads,
                     ))
-                    .child(setting_row("Open at login", "Starts Wax when you sign in to your Mac.", login))
+                    .child(setting_row("Open at login", "Starts Wax when you sign in to your computer.", login))
                     .child(setting_row(
                         "Settings files",
                         "Everything here is plain text in ~/.config/wax. Edit the files and Wax picks up the change when you save.",

@@ -258,6 +258,7 @@ impl MailApp {
 }
 
 /// Unread count on the Dock icon (empty at zero).
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn set_dock_badge(unseen: u64) {
     #[cfg(target_os = "macos")]
     {

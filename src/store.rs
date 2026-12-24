@@ -27,8 +27,7 @@ pub struct Store {
 }
 
 pub fn default_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join("Library/Application Support/gpui-mail/cache.sqlite")
+    crate::os::data_dir().join("cache.sqlite")
 }
 
 const ENVELOPE_COLUMNS: &str =

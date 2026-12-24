@@ -9,7 +9,6 @@ use crate::model::Envelope;
 use anyhow::{anyhow, bail, Result};
 use io_email::client::EmailClientStd;
 use pimalaya_stream::tls::Tls;
-use std::process::Command;
 use url::Url;
 
 pub const DRAFTS: &str = "[Gmail]/Drafts";
@@ -23,16 +22,11 @@ pub const ALL_MAIL: &str = "[Gmail]/All Mail";
 pub const KEYCHAIN_SERVICE: &str = "gpui-mail";
 
 pub fn keychain_password(account: &str) -> Result<String> {
-    let out = Command::new("security")
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"])
-        .output()?;
-    if !out.status.success() {
-        return Err(anyhow!(
-            "No app password in Keychain (service \"{KEYCHAIN_SERVICE}\", account {account})"
-        ));
-    }
+    let password = crate::os::secret_get(KEYCHAIN_SERVICE, account).ok_or_else(|| {
+        anyhow!("No app password in the {} (service \"{KEYCHAIN_SERVICE}\", account {account})", crate::os::SECRETS)
+    })?;
     // Google shows app passwords as four groups; spaces are optional.
-    Ok(String::from_utf8(out.stdout)?.trim().replace(' ', ""))
+    Ok(password.replace(' ', ""))
 }
 
 /// MESSAGES and UNSEEN from a `* STATUS name (MESSAGES n UNSEEN m)` line.
