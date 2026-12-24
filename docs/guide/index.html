@@ -191,6 +191,9 @@ changes any of them: a section per place (<code>[list]</code>,
 <code>[writing]</code>, <code>[global]</code>…), lines like
 <code>"shift-e" = "archive"</code>, and <code>"none"</code> to switch a
 key off. Mistakes show in the status bar and Settings → Problems.</p>
+<p>Keys are written the Mac way here. On Linux, use
+<strong>Ctrl</strong> for <code>⌘</code> and <strong>Alt</strong> for
+<code>⌥</code>.</p>
 <table>
 <thead>
 <tr>
@@ -608,13 +611,15 @@ signatures/.deleted/                deleted signatures, kept just in case
 identities/&lt;email&gt;.toml             extra From addresses (and the account they send through)
 blocks/&lt;name&gt;.md                    blocks for the composer (see Blocks)
 dictionary.txt                      words the spelling check accepts, one per line</code></pre>
-<p><code>~/Library/Application Support/gpui-mail/</code> keeps what
-isn't a setting: <code>cache.sqlite</code> (only what can be fetched
-from Gmail again, plus the unsent-message autosave),
-<code>errors.log</code> (Settings → Problems) and
-<code>google-client.json</code>, your Google OAuth client. That one is a
-secret, so it stays out of <code>~/.config</code>. Settings from older
-versions move to <code>~/.config/wax</code> on first start.</p>
+<p>The data folder keeps what isn't a setting. It's
+<code>~/Library/Application Support/gpui-mail/</code> on a Mac and
+<code>~/.local/share/gpui-mail/</code> on Linux, and holds
+<code>cache.sqlite</code> (only what can be fetched from Gmail again,
+plus the unsent-message autosave), <code>errors.log</code> (Settings →
+Problems) and <code>google-client.json</code>, your Google OAuth client.
+That one is a secret, so it stays out of <code>~/.config</code>.
+Settings from older versions move to <code>~/.config/wax</code> on first
+start.</p>
 <p><code>gpui-mail --import-signature &lt;file.html&gt; &lt;name&gt;</code>
 brings in an HTML signature (e.g. from Thunderbird's
 <code>sig_file</code>), logos and links included.</p>
