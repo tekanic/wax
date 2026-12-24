@@ -251,7 +251,7 @@ All live in `wax::plugin::host`.
 |---|---|---|
 | `log(text)` | Reports a line in the status bar and in Settings → Problems (at most 20 per call) | — |
 | `config()` | Your `config.toml` as text, or `""` | — |
-| `utc-offset()` | Seconds east of UTC on this Mac now, for local times | — |
+| `utc-offset()` | Seconds east of UTC on this computer now, for local times | — |
 | `senders(account, limit)` | Senders by volume from the local cache, with their rule | `read-envelopes` |
 | `knows-sender(message)` | Whether you know its sender: your own address, a colleague at your work domain, someone you've written to, someone with a sender rule, or other mail from them (not the Lobby, Spam, Trash or this batch) | `read-envelopes` |
 | `storage-get(key)`, `storage-set(key, value)` | Your key-value store | `storage` |

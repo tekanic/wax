@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Wax — mail for the Mac</title>
-<meta name="description" content="Wax is a keyboard-first Mac mail app written in Rust, drawn on the GPU with GPUI and backed by a local SQLite cache. The core does mail; everything else is a plugin.">
+<title>Wax — mail for Mac and Linux</title>
+<meta name="description" content="Wax is a keyboard-first mail app for Mac and Linux, written in Rust, drawn on the GPU with GPUI and backed by a local SQLite cache. The core does mail; everything else is a plugin.">
 <link rel="icon" type="image/png" href="wax-icon-1024.png">
 <link rel="canonical" href="https://tekanic.github.io/wax/">
-<meta property="og:title" content="Wax — mail for the Mac">
-<meta property="og:description" content="Fast mail for the Mac. Extend it with plugins.">
+<meta property="og:title" content="Wax — mail for Mac and Linux">
+<meta property="og:description" content="Fast mail for Mac and Linux. Extend it with plugins.">
 <meta property="og:image" content="https://tekanic.github.io/wax/shots/og.jpg">
 <meta property="og:url" content="https://tekanic.github.io/wax/">
 <meta property="og:type" content="website">
@@ -27,12 +27,12 @@
 <div class="wrap hero">
   <h1 class="word">wax</h1>
   <p class="line">Mail, fast. Extend it with plugins.</p>
-  <p class="sub">Written in Rust, drawn on the GPU with GPUI (the framework behind Zed), and backed by a SQLite cache on your Mac, so folders open the moment you click and search reaches mail you haven't opened. The core reads, writes and files your mail; everything else is a plugin you choose.</p>
+  <p class="sub">Written in Rust, drawn on the GPU with GPUI (the framework behind Zed), and backed by a SQLite cache on your computer, so folders open the moment you click and search reaches mail you haven't opened. The core reads, writes and files your mail; everything else is a plugin you choose.</p>
   <div class="cta">
     <a class="btn primary" href="guide/#install">Build it from source</a>
     <a class="btn ghost" href="https://github.com/tekanic/wax">View on GitHub</a>
   </div>
-  <span class="status">Free and open source (GPL-3.0). Early release: Gmail and Google Workspace accounts, macOS only.</span>
+  <span class="status">Free and open source (GPL-3.0). Early release: Gmail and Google Workspace accounts, on macOS and Linux.</span>
 </div>
 <div class="hero-shot">
   <figure class="shot"><img src="shots/inbox.webp" width="2200" height="1424" alt="Wax in its dark theme: accounts and folders on the left, the Inbox in the middle, and a three-message conversation open on the right with Reply, Reply all, Forward and Snooze buttons."></figure>
@@ -41,7 +41,7 @@
 <section id="tour">
   <div class="wrap">
     <h2>A quick tour</h2>
-    <p class="intro">Every screenshot is the real app, filled with made-up mail.</p>
+    <p class="intro">Every screenshot is the real app, filled with made-up mail. Shortcuts are written the Mac way: on Linux, use <kbd>Ctrl</kbd> for <kbd>⌘</kbd>.</p>
     <div class="tour">
       <div class="stop">
         <div class="says">
@@ -104,7 +104,7 @@
       <div class="stop">
         <div class="says">
           <h3>Any Zed theme</h3>
-          <p>Wax reads Zed's theme files, so every Zed theme works as it is. Pick a light one and a dark one and Wax follows your Mac.</p>
+          <p>Wax reads Zed's theme files, so every Zed theme works as it is. Pick a light one and a dark one and Wax follows your system.</p>
         </div>
         <figure class="shot"><img src="shots/light.webp" width="2200" height="1424" loading="lazy" alt="Wax in its light theme, showing the same Inbox and conversation."></figure>
       </div>
@@ -141,7 +141,7 @@
     <p class="intro">Everything here works today, on several Gmail accounts at once.</p>
     <div class="grid">
       <div><h3>Every action has a key</h3><p>The bar at the bottom shows only the keys that apply where you are. <kbd>e</kbd> archives, <kbd>r</kbd> replies, <kbd>l</kbd> labels.</p></div>
-      <div><h3>Opens instantly, works offline</h3><p>Every header is cached on your Mac, so folders open at once and search covers mail you haven't opened.</p></div>
+      <div><h3>Opens instantly, works offline</h3><p>Every header is cached on your computer, so folders open at once and search covers mail you haven't opened.</p></div>
       <div><h3>Conversations</h3><p>Mail is grouped into threads, newest first, your replies included. Archive, label or mark a whole conversation in one go.</p></div>
       <div><h3>Everything you've sent</h3><p>All Sent gathers sent mail from every account. Search it by who you wrote to, the subject or what you said.</p></div>
       <div><h3>Signatures, laid out</h3><p>Several per account, designed in the app with logos and links, and switched per message.</p></div>
@@ -197,24 +197,26 @@ brand = "Acme Bank: acmebank.com"</pre>
       <li><h3>A small core, and plugins for the rest</h3><p>The core reads, writes and files mail. The Screener, Snooze, the Sweep, phishing warnings and filter rules are plugins built on the same interface anyone can use, so every opinion about how you should handle your mail can be switched off or replaced.</p></li>
       <li><h3>Plugins get only what you grant</h3><p>Each plugin runs in WebAssembly with no files, no network, 64&nbsp;MB of memory and a time limit. It says in plain words what it needs to see and do, and anything beyond that is refused. One that keeps running over its time is switched off. Plugins see new mail before you do, so a message the Screener holds back never flashes into your Inbox.</p></li>
       <li><h3>Every message is untrusted</h3><p>HTML mail opens in a sandboxed WebKit view where scripts never run. Remote images and tracking pixels wait until you load them, and links open in your browser, not inside Wax.</p></li>
-      <li><h3>Fast because it's local</h3><p>Every header is cached on your Mac in SQLite, so folders open at once, search covers mail you haven't opened, and reading works offline. The cache holds only what can be fetched from Gmail again, plus your unsent drafts.</p></li>
-      <li><h3>No Wax account, no Wax server</h3><p>Wax talks to Gmail and Google sign-in directly. Your tokens stay in the macOS Keychain. Apart from images you choose to load, the only servers Wax contacts are Google's.</p></li>
+      <li><h3>Fast because it's local</h3><p>Every header is cached on your computer in SQLite, so folders open at once, search covers mail you haven't opened, and reading works offline. The cache holds only what can be fetched from Gmail again, plus your unsent drafts.</p></li>
+      <li><h3>No Wax account, no Wax server</h3><p>Wax talks to Gmail and Google sign-in directly. Your tokens stay in the macOS Keychain, or your desktop's keyring on Linux. Apart from images you choose to load, the only servers Wax contacts are Google's.</p></li>
       <li><h3>Settings are text files</h3><p>Accounts, rules, signatures, keys and themes live in <code>~/.config/wax</code>. Edit them in any editor and Wax picks up the change when you save; back them up or keep them in git. Themes use Zed's format, so Zed's themes work as they are.</p></li>
       <li><h3>Write in Markdown, send real email</h3><p>You write in Markdown and Wax sends clean HTML with the plain text alongside. Every send waits eight seconds so you can take it back.</p></li>
       <li><h3>GPL for the app, MIT for plugins</h3><p>The app is GPL-3.0, so it stays open. The plugin interface is MIT, so a plugin can use any licence you like.</p></li>
     </ul>
-    <p class="more"><a href="compare/">See how Wax compares with other Mac mail apps</a></p>
+    <p class="more"><a href="compare/">See how Wax compares with other mail apps on the Mac</a></p>
   </div>
 </section>
 
 <section id="install">
   <div class="wrap">
     <h2>Install</h2>
-    <p class="intro">There's no signed download yet. For now, build Wax from source on an Apple silicon Mac.</p>
+    <p class="intro">There's no signed download yet. For now, build Wax from source on an Apple silicon Mac or a Linux PC.</p>
     <ol class="steps">
       <li>Install Rust from <a href="https://rustup.rs">rustup.rs</a>.</li>
       <li>Clone the repository: <code>git clone https://github.com/tekanic/wax.git &amp;&amp; cd wax</code></li>
-      <li>Build and install: <code>scripts/install.sh</code>. Wax and its plugins land in your Applications folder and Wax opens.</li>
+      <li>Build and install Wax and its plugins:
+        <br><strong>Mac:</strong> <code>scripts/install.sh</code> puts Wax in your Applications folder and opens it.
+        <br><strong>Linux:</strong> <code>scripts/install-linux.sh</code> adds Wax to your app launcher. The <a href="guide/#linux">guide</a> covers what it needs.</li>
       <li>Add a Google OAuth desktop client and sign in from Settings → Accounts; the <a href="guide/#accounts">guide</a> walks through it.</li>
       <li>Switch on the plugins you want in Settings → Plugins.</li>
     </ol>

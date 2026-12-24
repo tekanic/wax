@@ -114,7 +114,8 @@ code span.wa { color: #da4453; } /* Warning */
     <p class="lede">Install Wax, sign in with Google, and learn the
 keys, labels, plugins, themes and settings files.</p>
 <h2 id="install">Install</h2>
-<p>Wax builds from source on an Apple silicon Mac.</p>
+<p>Wax builds from source on an Apple silicon Mac or on Linux.</p>
+<h3 id="mac">Mac</h3>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> clone https://github.com/tekanic/wax.git <span class="kw">&amp;&amp;</span> <span class="bu">cd</span> wax</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">scripts/install.sh</span></span></code></pre></div>
 <p><code>install.sh</code> makes a release build, signs it with your
@@ -122,14 +123,40 @@ Apple Development certificate if you have one, builds the plugins,
 installs <code>~/Applications/Wax.app</code> and opens it. Run it again
 to update. You'll need <a href="https://rustup.rs">Rust</a> and a Google
 OAuth client for sign-in; see <a href="#accounts">Accounts</a>.</p>
+<h3 id="linux">Linux</h3>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">scripts/install-linux.sh</span>              <span class="co"># build, install to ~/.local, add to the launcher</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">scripts/install-linux.sh</span> <span class="at">--uninstall</span>  <span class="co"># remove the app, keep settings and mail</span></span></code></pre></div>
+<p>You'll need <a href="https://rustup.rs">Rust</a>, GTK 3, WebKitGTK
+4.1, a keyring and XWayland; the top of the script lists the packages.
+It has been tried on Arch (Omarchy) so far.</p>
+<p>What's different from the Mac:</p>
+<ul>
+<li>Shortcuts use <strong>Ctrl</strong> where this page says
+<code>⌘</code>, and <strong>Alt</strong> for <code>⌥</code>. A
+<code>cmd-</code> key in <code>keymap.toml</code> means Ctrl, so the
+same file works on both.</li>
+<li>Google tokens are kept in the desktop's keyring (through
+<code>secret-tool</code>).</li>
+<li>The cache, <code>errors.log</code> and
+<code>google-client.json</code> are in
+<code>~/.local/share/gpui-mail/</code>.</li>
+<li>Messages are drawn with WebKitGTK, which can only sit inside an X11
+window, so Wax runs through XWayland on a Wayland desktop. On a scaled
+display, set <code>GPUI_X11_SCALE_FACTOR</code> (e.g. <code>1.5</code>)
+if Wax looks small.</li>
+<li>If <code>google-client.json</code> is in that folder when you run
+the install script, it's built into the app, so <strong>Sign in with
+Google</strong> works without the file.</li>
+<li>There's no unread badge on the app's icon.</li>
+</ul>
 <h2 id="accounts">Accounts</h2>
 <p>Add accounts in <strong>Settings → Accounts</strong>. Gmail and
 Google Workspace accounts use <strong>Sign in with Google</strong>: your
 browser opens Google's sign-in page and the app never sees your
-password. Tokens are kept in the macOS Keychain (service
-<code>gpui-mail-google</code>). Each account has its own sender name,
-default signatures, From addresses and sender rules, and its own
-new-mail watcher.</p>
+password. Tokens are kept in the macOS Keychain, or your desktop's
+keyring on Linux (service <code>gpui-mail-google</code>). Each account
+has its own sender name, default signatures, From addresses and sender
+rules, and its own new-mail watcher.</p>
 <p>The sidebar keeps <strong>All Inboxes</strong>, <strong>All
 Sent</strong> and your accounts pinned at the top (visible however short
 the window), with the folders of the account on screen below. All
@@ -437,7 +464,7 @@ keeps doing it is switched off. A new plugin starts off; Settings →
 Plugins shows what it asks for and switches it on, which writes its
 <code>grants.toml</code>. Actions beyond what was granted are refused.
 Each plugin reads its own <code>config.toml</code>.</p>
-<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">scripts/build-plugins.sh</span>            <span class="co"># build plugins/* and install them</span></span></code></pre></div>
+<div class="sourceCode" id="cb4"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">scripts/build-plugins.sh</span>            <span class="co"># build plugins/* and install them</span></span></code></pre></div>
 <p><strong>Writing one:</strong> <a
 href="https://tekanic.github.io/wax/plugins/">the plugin guide</a> (<a
 href="../plugins/">source</a>). The interface is MIT licensed, so a
@@ -477,7 +504,8 @@ the Inbox and 32 of 135 in Spam (mostly forged senders). When it's
 switched on it sweeps the mail you already have (outside Spam and
 Trash), and it checks a message again when you open it or move it out of
 Spam, so a suspect message carries a ⚠ banner with the reasons wherever
-you read it.</p>
+you read it, and its links are turned off. Links in every other message
+open in your browser.</p>
 <p><strong>Spam filter</strong> (<code>plugins/spam</code>) learns what
 spam looks like to you: from mail you report with <code>!</code>,
 senders you block with <code>b</code>, and mail you rescue from Spam or
@@ -502,8 +530,8 @@ from ends-with &quot;@github.com&quot; =&gt; move &quot;GitHub&quot;</code></pre
 <p>Wax uses Zed's theme format, so any Zed theme works unchanged. Built
 in: Wax Dark and Wax Light, plus Zed's One, Ayu and Gruvbox families
 (MIT licensed; see <code>assets/themes/*/LICENSE</code>). Settings →
-General picks a light theme, a dark theme, and whether to match the Mac,
-use light or use dark. Drop more themes into
+General picks a light theme, a dark theme, and whether to match the
+system, use light or use dark. Drop more themes into
 <code>~/.config/wax/themes/</code> (themes in
 <code>~/.config/zed/themes/</code> show up too). Saving a theme file
 restyles Wax within two seconds, so you can tune one while you look at
